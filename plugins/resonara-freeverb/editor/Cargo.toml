@@ -12,7 +12,7 @@ std = ["scarlet-ui/std"]
 scarlet = ["scarlet-ui/legacy-scarlet-std", "dep:scarlet-std"]
 [dependencies]
 scarlet-clap-gui = { path = "../../../crates/scarlet-clap-gui" }
-scarlet-ui = { git = "https://github.com/petitstrawberry/scarlet-ui", rev = "ce807d0f2dfc978c60d7f3b807026455ee101da4", default-features = false }
+scarlet-ui = { git = "https://github.com/petitstrawberry/scarlet-ui", rev = "879bedaaf34a10fe156f93449406396092da55f9", default-features = false }
 
 libm = "0.2"
 core_maths = "0.1"
