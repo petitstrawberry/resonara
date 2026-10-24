@@ -18,12 +18,12 @@ assert 'cpal' not in platform['dependencies'], 'CPAL must not leak into Scarlet 
 assert 'cpal' in platform['target']['cfg(not(target_os = "scarlet"))']['dependencies']
 assert 'scarlet-os' not in platform['dependencies'], 'Scheduler control must remain Scarlet-only'
 sas = platform['target']['cfg(target_os = "scarlet")']['dependencies']['sas-client']
-assert sas.get('git') == 'https://github.com/petitstrawberry/Scarlet' and sas.get('rev') == '74b92fe8c43ba71467dd70083411c4574de01079'
+assert sas.get('git') == 'https://github.com/petitstrawberry/Scarlet' and sas.get('rev') == '5d0fe3ac8c97289a28599bac22fca4ac26a5f9ca'
 assert 'path' not in sas, 'Native audio must use a portable Git pin'
 scheduler = platform['target']['cfg(target_os = "scarlet")']['dependencies']['scarlet-os']
 assert scheduler.get('git') == sas.get('git') and scheduler.get('rev') == sas.get('rev'), 'Scheduler and SAS must share the same Scarlet runtime'
 assert scheduler.get('features') == ['std'] and not scheduler.get('default-features', True)
-revision = '9c9067594f59e08b038b5dcc06b7f13c065cdba5'
+revision = '775e42f502f4e150bb614bbe2c1ed76d46530484'
 repository = 'https://github.com/petitstrawberry/scarlet-ui'
 assert dependency.get('git') == repository, 'ScarletUI must use its Git source'
 assert dependency.get('rev') == revision, 'Review and update the ScarletUI pin explicitly'
@@ -35,7 +35,7 @@ assert 'resonara-freeverb-editor' not in app['dependencies'], 'Host must open Fr
 
 
 runtime_repository = 'https://github.com/petitstrawberry/Scarlet'
-runtime_revision = '74b92fe8c43ba71467dd70083411c4574de01079'
+runtime_revision = '5d0fe3ac8c97289a28599bac22fca4ac26a5f9ca'
 packages = tomllib.loads((root / 'Cargo.lock').read_text())['package']
 ui = [p for p in packages if p['name'].startswith('scarlet-ui') or p['name'] == 'scarlet-scroll-motion']
 expected = f'git+{repository}?rev={revision}#{revision}'
