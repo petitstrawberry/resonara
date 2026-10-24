@@ -23,7 +23,7 @@ assert 'path' not in sas, 'Native audio must use a portable Git pin'
 scheduler = platform['target']['cfg(target_os = "scarlet")']['dependencies']['scarlet-os']
 assert scheduler.get('git') == sas.get('git') and scheduler.get('rev') == sas.get('rev'), 'Scheduler and SAS must share the same Scarlet runtime'
 assert scheduler.get('features') == ['std'] and not scheduler.get('default-features', True)
-revision = 'eede18df956fa4599027f783266c5879d1afe564'
+revision = '9c9067594f59e08b038b5dcc06b7f13c065cdba5'
 repository = 'https://github.com/petitstrawberry/scarlet-ui'
 assert dependency.get('git') == repository, 'ScarletUI must use its Git source'
 assert dependency.get('rev') == revision, 'Review and update the ScarletUI pin explicitly'

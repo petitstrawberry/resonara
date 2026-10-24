@@ -12,7 +12,7 @@ cd resonara
 ./scripts/dev cargo run --locked --release -p resonara
 ```
 
-ScarletUIはGit revision `eede18df956fa4599027f783266c5879d1afe564` に固定しています。SGFXもScarletUIが指定する固定Git revisionを使い、推移的依存の正確な解決結果を`Cargo.lock`に記録しています。SWS protocol はScarletUIが要求するScarlet runtimeの固定Git revisionを使います。隣接 checkout の変更は不要です。
+ScarletUIはGit revision `9c9067594f59e08b038b5dcc06b7f13c065cdba5` に固定しています。SGFXもScarletUIが指定する固定Git revisionを使い、推移的依存の正確な解決結果を`Cargo.lock`に記録しています。SWS protocol はScarletUIが要求するScarlet runtimeの固定Git revisionを使います。隣接 checkout の変更は不要です。
 
 ```sh
 # 空の新規プロジェクト（Master 0 dB）
@@ -70,7 +70,7 @@ Open／Save As／Audio Import／ExportはScarletUIの共通`file_dialog::FileDia
 
 Linuxのnative backendは今回未実装で`Unsupported`を返し、既存のアプリ内ブラウザーを使用します。ScarletUIのSWS backendは既存Files/sbusのsingle open/save request/replyを再利用しますが、providerに複数選択・任意extension filter・caller window・remote cancelがありません。Resonaraが要求する拡張子filterには`Unsupported`を返してbrowserへフォールバックします。Scarlet上のResonara本体の音声・クロスビルド対応を意味しません。
 
-ScarletUIの固定Git revは`eede18df956fa4599027f783266c5879d1afe564`です。Canvas resize 修正はこの公開済み revision に含まれています。SWS protocol、SWS client、SAS client とアプリの runtime はScarletUIが要求する Scarlet `74b92fe8c43ba71467dd70083411c4574de01079` を共有し、型とリンクの二重化を避けています。旧 version 13 の vendor override は clipboard API を持たないため使用しません。全 UI crate は同じ Git source です。`scripts/check-dependencies` が lockfile の protocol、UI、runtime pins を確認します。
+ScarletUIの固定Git revは`9c9067594f59e08b038b5dcc06b7f13c065cdba5`です。Canvas resize 修正はこの公開済み revision に含まれています。SWS protocol、SWS client、SAS client とアプリの runtime はScarletUIが要求する Scarlet `74b92fe8c43ba71467dd70083411c4574de01079` を共有し、型とリンクの二重化を避けています。旧 version 13 の vendor override は clipboard API を持たないため使用しません。全 UI crate は同じ Git source です。`scripts/check-dependencies` が lockfile の protocol、UI、runtime pins を確認します。
 
 ## 検証
 
