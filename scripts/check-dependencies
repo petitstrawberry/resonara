@@ -18,12 +18,12 @@ assert 'cpal' not in platform['dependencies'], 'CPAL must not leak into Scarlet 
 assert 'cpal' in platform['target']['cfg(not(target_os = "scarlet"))']['dependencies']
 assert 'scarlet-os' not in platform['dependencies'], 'Scheduler control must remain Scarlet-only'
 sas = platform['target']['cfg(target_os = "scarlet")']['dependencies']['sas-client']
-assert sas.get('git') == 'https://github.com/petitstrawberry/Scarlet' and sas.get('rev') == 'd3b1c05127d4df3616f988b81a99f616e8a88064'
+assert sas.get('git') == 'https://github.com/petitstrawberry/Scarlet' and sas.get('rev') == '74b92fe8c43ba71467dd70083411c4574de01079'
 assert 'path' not in sas, 'Native audio must use a portable Git pin'
 scheduler = platform['target']['cfg(target_os = "scarlet")']['dependencies']['scarlet-os']
 assert scheduler.get('git') == sas.get('git') and scheduler.get('rev') == sas.get('rev'), 'Scheduler and SAS must share the same Scarlet runtime'
 assert scheduler.get('features') == ['std'] and not scheduler.get('default-features', True)
-revision = '879bedaaf34a10fe156f93449406396092da55f9'
+revision = 'eede18df956fa4599027f783266c5879d1afe564'
 repository = 'https://github.com/petitstrawberry/scarlet-ui'
 assert dependency.get('git') == repository, 'ScarletUI must use its Git source'
 assert dependency.get('rev') == revision, 'Review and update the ScarletUI pin explicitly'
@@ -35,21 +35,21 @@ assert 'resonara-freeverb-editor' not in app['dependencies'], 'Host must open Fr
 
 
 runtime_repository = 'https://github.com/petitstrawberry/Scarlet'
-runtime_revision = 'd3b1c05127d4df3616f988b81a99f616e8a88064'
+runtime_revision = '74b92fe8c43ba71467dd70083411c4574de01079'
 packages = tomllib.loads((root / 'Cargo.lock').read_text())['package']
 ui = [p for p in packages if p['name'].startswith('scarlet-ui') or p['name'] == 'scarlet-scroll-motion']
 expected = f'git+{repository}?rev={revision}#{revision}'
 assert ui and all(p.get('source') == expected for p in ui), 'All ScarletUI crates must share one pinned source'
 protocol = [p for p in packages if p['name'] == 'sws-protocol']
-assert len(protocol) == 1 and 'source' not in protocol[0], 'SWS protocol update must resolve once, workspace-local'
+assert len(protocol) == 1 and protocol[0].get('source') == f'git+{runtime_repository}?rev={runtime_revision}#{runtime_revision}', 'SWS protocol must use the runtime required by ScarletUI'
 for name in ('sws-client', 'sas-client', 'sas-protocol', 'scarlet-os'):
     selected = [p for p in packages if p['name'] == name]
     assert len(selected) == 1 and selected[0].get('source') == f'git+{runtime_repository}?rev={runtime_revision}#{runtime_revision}', f'{name} must retain one runtime identity shared with SGFX'
 workspace = tomllib.loads((root / 'Cargo.toml').read_text())
-assert workspace.get('patch') == {runtime_repository: {'sws-protocol': {'path': 'vendor/sws-protocol'}}}, 'Only the portable SWS protocol update is needed'
+assert not workspace.get('patch'), 'The current runtime includes the required SWS protocol; no override is needed'
 assert len(ui) == len({p['name'] for p in ui}), 'Duplicate ScarletUI crate identities'
 core = [p for p in packages if p['name'] == 'sgfx-core']
 assert len(core) == 1, 'SGFX core must resolve to one crate identity'
 assert core[0].get('source', '').startswith('git+https://github.com/petitstrawberry/sgfx?rev='), 'SGFX core must be Git-pinned'
-print(f'Dependency pins verified: {len(ui)} pinned ScarletUI crates, one local SWS protocol update, one SGFX core identity')
+print(f'Dependency pins verified: {len(ui)} pinned ScarletUI crates, one pinned SWS protocol, one SGFX core identity')
 PY
