@@ -8,7 +8,7 @@ repository = "https://github.com/petitstrawberry/resonara"
 [workspace]
 [dependencies]
 scarlet-clap-gui = { path = "../../../crates/scarlet-clap-gui" }
-scarlet-ui = { git = "https://github.com/petitstrawberry/scarlet-ui", rev = "ff535a98d6572d8df406933e0027d3034d46d3ad", default-features = false }
+scarlet-ui = { git = "https://github.com/petitstrawberry/scarlet-ui", rev = "042f300d04454330155f63d6dfc3c94d8e7c0a97", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"
