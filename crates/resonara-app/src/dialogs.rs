@@ -10,7 +10,7 @@ use scarlet_ui::event::KeyModifiers;
 const SHEET: f32 = 520.;
 
 /// A sheet with a title, a line that explains it, its content and buttons.
-fn sheet(
+pub(super) fn sheet(
     title: &str,
     detail: &str,
     content: Vec<Box<dyn View>>,
@@ -63,7 +63,7 @@ impl Daw {
         binding
     }
 
-    fn dialog_button(
+    pub(super) fn dialog_button(
         &self,
         text: &str,
         action: impl Fn(Self) + 'static,
@@ -705,6 +705,7 @@ impl Daw {
         let (value, level, picker, editor) =
             (self.clone(), self.clone(), self.clone(), self.clone());
         let working = self.clone();
+        let parameters = self.clone();
         let export = self.clone();
         let close = self.clone();
         AnyView::new(
@@ -750,6 +751,10 @@ impl Daw {
                 .sheet(
                     self.dialog_matches(|d| matches!(d, Dialog::ClapPicker(_))),
                     move || picker.clap_picker_sheet(),
+                )
+                .sheet(
+                    self.dialog_matches(|d| matches!(d, Dialog::ParameterPicker(..))),
+                    move || parameters.parameter_picker_sheet(),
                 )
                 .sheet(
                     self.dialog_matches(|d| matches!(d, Dialog::ClapEditor(..))),

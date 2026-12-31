@@ -179,6 +179,12 @@ separate latched audio-fault behavior below still stops playback.
   The fader evaluates it every 32 frames and ramps in between, at the time of the
   sound that arrives there, so latency before the fader does not shift it. A lane
   edit exchanges the region sources and keeps the graph
+- Plug-in parameters are automated by `Insert::automation`, so a curve stays with
+  its insert. Every 32 frames the plug-in gets the values that have changed, as
+  events in its block and at the time of the sound that reaches it. Stepped
+  parameters hold each point until the next one. Without its curve a parameter
+  returns to the value stored with the insert. Where automation has moved a
+  parameter does not count as an edit of the plug-in
 - An insert can listen to a track or a bus (`Insert::sidechain`). The tap follows
   the inserts of the source and precedes its fader; a muted track is silent there
   as well. Side chains count as routes in the check for feedback, and as inputs

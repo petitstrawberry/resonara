@@ -612,6 +612,7 @@ fn live_graph_swap_and_retirement_neither_allocate_nor_deallocate_in_callback() 
             },
             bypass: false,
             sidechain: None,
+            automation: Default::default(),
         }];
         playback.update(&p).unwrap();
         ALLOCS.with(|count| count.set(0));
@@ -636,6 +637,7 @@ fn persistent_routing_bus_controls_and_sends_do_not_allocate_in_callbacks() {
         kind: InsertKind::OnePole { coefficient: 0.75 },
         bypass: false,
         sidechain: None,
+        automation: Default::default(),
     }];
     p.tracks[0].routing.sends = vec![
         Send {
@@ -661,6 +663,7 @@ fn persistent_routing_bus_controls_and_sends_do_not_allocate_in_callbacks() {
         kind: InsertKind::Delay { frames: 19 },
         bypass: false,
         sidechain: None,
+        automation: Default::default(),
     }];
     p.bus_mut(a).unwrap().routing.output = Destination::Bus(b);
     p.bus_mut(a).unwrap().routing.sends.push(Send {

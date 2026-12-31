@@ -97,6 +97,8 @@ enum Dialog {
     InsertPicker(RoutingTarget),
     ClapEditor(RoutingTarget, usize),
     ClapPicker(RoutingTarget),
+    /// Of an insert of a track, for its automation.
+    ParameterPicker(usize, usize),
     SendPicker(RoutingTarget, Option<usize>),
     SidechainPicker(RoutingTarget, usize),
     SendActions(RoutingTarget, usize),
@@ -137,6 +139,8 @@ struct Channel {
     pan_focused: State<bool>,
     gain_text: State<String>,
     pan_text: State<String>,
+    /// The value of the automated parameter that the arrangement shows.
+    parameter_text: State<String>,
     /// Which automation the arrangement shows.
     automation: State<resonara_core::AutomationTarget>,
     dragging_gain: State<bool>,
@@ -561,8 +565,7 @@ impl Daw {
         m.channels.truncate(len);
         for i in 0..len {
             let frame = self.playhead.get() * f64::from(m.project.sample_rate);
-            let (gain, pan) = automation::track_level(&m.project.tracks[i], frame);
-            m.channels[i].show_level(gain, pan);
+            m.channels[i].show_track(&m.project.tracks[i], frame);
         }
         Self::refresh_bus_channels(&mut m);
         self.refresh_cycle(&m);
@@ -2500,6 +2503,7 @@ fn smoke() -> Result<()> {
             kind: resonara_core::InsertKind::Gain { gain: 0.5 },
             bypass: false,
             sidechain: None,
+            automation: Default::default(),
         });
     }
     p.split(0, 48000)?;
@@ -2512,6 +2516,7 @@ fn smoke() -> Result<()> {
             kind: InsertKind::OnePole { coefficient: 0.5 },
             bypass: false,
             sidechain: None,
+            automation: Default::default(),
         });
         p.tracks[0].routing.sends.push(Send {
             target: aux,
@@ -2524,12 +2529,14 @@ fn smoke() -> Result<()> {
             kind: InsertKind::Delay { frames: 4800 },
             bypass: false,
             sidechain: None,
+            automation: Default::default(),
         });
         p.bus_mut(aux).unwrap().routing.output = Destination::Bus(group);
         p.bus_mut(group).unwrap().routing.inserts.push(Insert {
             kind: InsertKind::Gain { gain: 0.8 },
             bypass: false,
             sidechain: None,
+            automation: Default::default(),
         });
     }
     let clap_id = std::env::var("RESONARA_SMOKE_CLAP_ID").ok();
@@ -2551,6 +2558,7 @@ fn smoke() -> Result<()> {
             kind: resonara_core::InsertKind::Clap { plugin },
             bypass: false,
             sidechain: None,
+            automation: Default::default(),
         });
     }
     p.save(&dir.join("smoke.resonara.json"))?;
@@ -2581,6 +2589,7 @@ fn smoke() -> Result<()> {
                     kind: resonara_core::InsertKind::Gain { gain: 0.8 },
                     bypass: false,
                     sidechain: None,
+                    automation: Default::default(),
                 }),
             }
             let position = transport.load(Ordering::Relaxed);

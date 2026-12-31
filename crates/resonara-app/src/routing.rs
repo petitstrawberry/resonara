@@ -72,6 +72,7 @@ impl Channel {
             gain_text: state(id + 10, theme::db(1.)),
             pan_text: state(id + 11, theme::pan(0.)),
             automation: state(id + 12, resonara_core::AutomationTarget::Volume),
+            parameter_text: state(id + 13, String::new()),
             dragging_gain: state(id + 3, false),
             dragging_pan: state(id + 4, false),
             canvas: SgfxCanvasHandle::new(),
@@ -286,6 +287,7 @@ impl Daw {
                 kind,
                 bypass: false,
                 sidechain: None,
+                automation: Default::default(),
             });
             Ok(())
         });
@@ -308,6 +310,7 @@ impl Daw {
             routing.inserts.insert(to, insert);
             Ok(())
         });
+        self.follow_automated_insert(target, from, Some(to));
     }
     pub(super) fn toggle_insert(&self, target: RoutingTarget, index: usize) {
         self.routing_edit(target, "Bypass insert", |routing| {
@@ -327,6 +330,20 @@ impl Daw {
             routing.inserts.remove(index);
             Ok(())
         });
+        self.follow_automated_insert(target, index, None);
+    }
+    /// Keep the shown automation with the insert it belongs to.
+    fn follow_automated_insert(&self, target: RoutingTarget, from: usize, to: Option<usize>) {
+        let RoutingTarget::Track(track) = target else {
+            return;
+        };
+        if let Some(channel) = self.model.borrow().channels.get(track) {
+            let shown = channel.automation.get();
+            channel
+                .automation
+                .set(automation::follow_insert(shown, from, to));
+        }
+        self.refresh(true);
     }
     pub(super) fn edit_insert_value(&self, target: RoutingTarget, index: usize) {
         if self.busy() {

@@ -972,6 +972,7 @@ impl CompiledGraph {
         insert_bypasses: &[bool],
         notes: NoteInput,
         moves: crate::automation::MoveInput,
+        parameters: &mut crate::automation::ParameterMoves,
         mut source: impl FnMut(usize, &mut [[f32; 2]]),
     ) -> bool {
         debug_assert!(frames > 0 && frames <= self.info.quantum);
@@ -1038,7 +1039,11 @@ impl CompiledGraph {
             match &mut op.processor {
                 RuntimeProcessor::Clap(plugin) => {
                     let key = keyed.then(|| &self.key[..frames]);
-                    if plugin.process_with_sidechain(block, key).is_err() {
+                    let events = match op.insert_control {
+                        Some(slot) => parameters.events(slot, &moves, delays.arrival, frames),
+                        None => &[],
+                    };
+                    if plugin.process_with_events(block, key, &[], events).is_err() {
                         // No allocation, logging, unloading, or further plug-in
                         // calls after a failed process; the Engine latches it.
                         return false;

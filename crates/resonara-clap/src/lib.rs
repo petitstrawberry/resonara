@@ -29,8 +29,8 @@ mod notes;
 #[cfg(test)]
 mod notes_tests;
 pub use gui::{GuiSupport, WindowChoice};
-pub use notes::{MAX_NOTE_EVENTS, NoteEvent, NoteEventKind};
-use notes::{NoteDialect, NoteQueue};
+use notes::{EventQueue, NoteDialect};
+pub use notes::{MAX_NOTE_EVENTS, MAX_PARAMETER_EVENTS, NoteEvent, NoteEventKind, ParameterEvent};
 
 use clap_sys::{
     audio_buffer::clap_audio_buffer,
@@ -804,7 +804,7 @@ impl HostPlugin {
         // Prepare all owned audio memory before calling activate.
         let inputs = PortBuffers::new(&i.ports.inputs, max_frames);
         let outputs = PortBuffers::new(&i.ports.outputs, max_frames);
-        let notes = i.ports.notes.map(NoteQueue::new);
+        let events = EventQueue::new(i.ports.notes);
         if !unsafe { (*i.plugin).activate.unwrap()(i.plugin, sample_rate, 1, max_frames as u32) } {
             return Err(Error::new("CLAP activate failed"));
         }
@@ -830,7 +830,7 @@ impl HostPlugin {
                 shared,
                 inputs,
                 outputs,
-                notes,
+                events,
                 max_frames,
                 steady_time: 0,
                 failure: None,
@@ -1094,7 +1094,7 @@ pub struct RealtimePlugin {
     shared: Arc<InstanceCell>,
     inputs: PortBuffers,
     outputs: PortBuffers,
-    notes: Option<NoteQueue>,
+    events: EventQueue,
     max_frames: usize,
     steady_time: i64,
     failure: Option<ProcessError>,
@@ -1172,7 +1172,7 @@ impl RealtimePlugin {
         audio: &mut [[f32; 2]],
         sidechain: Option<&[[f32; 2]]>,
     ) -> std::result::Result<ProcessStatus, ProcessError> {
-        self.process_block(audio, sidechain, &[])
+        self.process_with_events(audio, sidechain, &[], &[])
     }
     /// Process an effect in place.
     pub fn process(
@@ -1188,13 +1188,16 @@ impl RealtimePlugin {
         audio: &mut [[f32; 2]],
         notes: &[NoteEvent],
     ) -> std::result::Result<ProcessStatus, ProcessError> {
-        self.process_block(audio, None, notes)
+        self.process_with_events(audio, None, notes, &[])
     }
-    fn process_block(
+    /// Process in place with a side chain, notes and new parameter values, both
+    /// in time order.
+    pub fn process_with_events(
         &mut self,
         audio: &mut [[f32; 2]],
         sidechain: Option<&[[f32; 2]]>,
         notes: &[NoteEvent],
+        parameters: &[ParameterEvent],
     ) -> std::result::Result<ProcessStatus, ProcessError> {
         if let Some(error) = self.failure {
             return Err(error);
@@ -1209,11 +1212,12 @@ impl RealtimePlugin {
                     || key.iter().any(|v| !v[0].is_finite() || !v[1].is_finite())
             })
             || !notes::valid(notes, audio.len())
-            || (self.notes.is_none() && !notes.is_empty())
+            || (!self.events.takes_notes() && !notes.is_empty())
+            || !notes::valid_parameters(parameters, audio.len())
         {
             return Err(ProcessError::InvalidBlock);
         }
-        let result = self.process_inner(audio, sidechain, notes);
+        let result = self.process_inner(audio, sidechain, notes, parameters);
         if let Err(error) = result {
             self.failure = Some(error);
         }
@@ -1224,6 +1228,7 @@ impl RealtimePlugin {
         audio: &mut [[f32; 2]],
         sidechain: Option<&[[f32; 2]]>,
         notes: &[NoteEvent],
+        parameters: &[ParameterEvent],
     ) -> std::result::Result<ProcessStatus, ProcessError> {
         let shared = &self.shared;
         let i = unsafe { (&*shared.inner.get()).as_ref().unwrap() };
@@ -1251,10 +1256,7 @@ impl RealtimePlugin {
                 }
             }
         }
-        let events = match &mut self.notes {
-            Some(queue) => queue.fill(notes),
-            None => empty_events(),
-        };
+        let events = self.events.fill(notes, parameters);
         let output_events = output_events(&i.context);
         let process = clap_process {
             steady_time: self.steady_time,
@@ -1419,6 +1421,10 @@ impl PluginOwner {
     }
     pub fn editor_is_open(&self) -> Result<bool> {
         gui::is_open(self.instance())
+    }
+    /// Whether the plug-in has announced a change since the last snapshot.
+    pub fn has_changed(&self) -> bool {
+        self.instance().context.dirty.load(Ordering::Relaxed)
     }
     /// CLAP state.save and params.get_value are main-thread methods, permitted
     /// while active. No host metadata, audio buffers or DSP proxy are mutated.

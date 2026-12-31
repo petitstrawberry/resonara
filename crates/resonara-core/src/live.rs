@@ -1,4 +1,5 @@
 //! Control-thread preparation and bounded, lock-free audio graph handoff.
+use crate::automation::{self, Automated};
 use crate::graph::{Compensation, LatencyPlan};
 use crate::{Controls, Engine, OutputSample, PluginOwner, Project, RegionSources, Result};
 use resonara_clap::WindowChoice;
@@ -96,6 +97,9 @@ pub struct Playback {
     plan: LatencyPlan,
     latencies: Vec<u32>,
     device_rate: u32,
+    /// Parameters that automation has set in the current generation. Without it
+    /// they have to return to their own values.
+    automated: Automated,
     pub controls: Arc<Controls>,
     _owner_thread: PhantomData<Rc<()>>,
 }
@@ -146,6 +150,7 @@ impl Playback {
                 plan,
                 latencies,
                 device_rate,
+                automated: automation::automated(project),
                 controls,
                 _owner_thread: PhantomData,
             },
@@ -163,7 +168,9 @@ impl Playback {
             let sources = if same_sources(&self.project, project) {
                 None
             } else {
-                Some(RegionSources::prepare(project)?)
+                let mut sources = RegionSources::prepare(project)?;
+                sources.rest_parameters(project, &mut self.automated);
+                Some(sources)
             };
             for (control, track) in self.controls.tracks.iter().zip(&project.tracks) {
                 control.set(track);
@@ -262,6 +269,7 @@ impl Playback {
         let superseded = self.slots.pending.swap(pointer, Ordering::AcqRel);
         self.dispose(superseded);
         self.controls = next_controls;
+        self.automated = automation::automated(project);
         self.project = project.clone();
         Ok(())
     }
@@ -422,7 +430,11 @@ impl Playback {
         if let Some(owners) = self.owners.get(&self.current) {
             for (slot, owner) in owners {
                 if let Some(plugin) = slot.get(&self.project)
-                    && let Some(next) = crate::plugins::snapshot_live(owner, plugin, force)?
+                    && let Some(next) =
+                        crate::plugins::snapshot_live(owner, plugin, force, |id| match slot {
+                            PluginSlot::Insert(slot) => self.automated.contains(&(*slot, id)),
+                            PluginSlot::Instrument(_) => false,
+                        })?
                     && next != *plugin
                 {
                     changes.push((*slot, next));
@@ -542,6 +554,13 @@ fn same_structure(a: &Project, b: &Project) -> bool {
 }
 fn same_sources(a: &Project, b: &Project) -> bool {
     a.tracks.len() == b.tracks.len()
+        && a.channel_routings()
+            .flat_map(|routing| &routing.inserts)
+            .map(|insert| &insert.automation)
+            .eq(b
+                .channel_routings()
+                .flat_map(|routing| &routing.inserts)
+                .map(|insert| &insert.automation))
         && a.tracks.iter().zip(&b.tracks).all(|(a, b)| {
             a.automation == b.automation
                 && a.instrument.as_ref().map(|i| &i.regions)
@@ -584,6 +603,7 @@ mod tests {
             kind: crate::InsertKind::Clap { plugin },
             bypass: false,
             sidechain: None,
+            automation: Default::default(),
         });
         let (mut playback, mut renderer) = Playback::new(&project, 48_000, 0, false).unwrap();
         let generation = playback.current;
@@ -649,6 +669,7 @@ mod tests {
             kind: crate::InsertKind::Clap { plugin },
             bypass: false,
             sidechain: None,
+            automation: Default::default(),
         });
         let (mut playback, mut renderer) = Playback::new(&project, 48_000, 0, false).unwrap();
         let late = playback.latencies[0];

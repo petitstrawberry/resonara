@@ -98,6 +98,7 @@ fn project(plugin: ClapInsert, bypass: bool) -> Project {
                     kind: InsertKind::Clap { plugin },
                     bypass,
                     sidechain: None,
+                    automation: Default::default(),
                 }],
                 ..Default::default()
             },
@@ -342,6 +343,7 @@ fn clap_storage_and_parameter_metadata_are_bounded_even_when_bypassed() {
             kind: InsertKind::Clap { plugin },
             bypass: true,
             sidechain: None,
+            automation: Default::default(),
         };
         17
     ];
@@ -375,6 +377,7 @@ fn live_clap_bypass_parameter_and_removal_keep_transport_and_retire_off_callback
             },
             bypass,
             sidechain: None,
+            automation: Default::default(),
         };
         playback.update(&p).unwrap();
         ALLOCS.with(|n| n.set(0));

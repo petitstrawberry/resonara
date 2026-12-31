@@ -73,6 +73,7 @@ fn clap_smoke(directory: &Path, play: bool) -> Result<()> {
         kind: InsertKind::Clap { plugin: wet },
         bypass: false,
         sidechain: None,
+        automation: Default::default(),
     });
     let (wet_output, tail_energy) = render(&project)?;
     if tail_energy < 0.00001 {

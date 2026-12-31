@@ -342,6 +342,7 @@ fn playing_failed_edits_and_empty_history_leave_audio_untouched() {
                 kind: resonara_core::InsertKind::Delay { frames: 0 },
                 bypass: false,
                 sidechain: None,
+                automation: Default::default(),
             });
         Ok(())
     });
@@ -3509,6 +3510,7 @@ fn routing_add_bus_budget_failure_keeps_project_and_history_clean() {
             kind: InsertKind::Gain { gain: 1. },
             bypass: false,
             sidechain: None,
+            automation: Default::default(),
         };
         4090
     ];
@@ -3858,6 +3860,7 @@ fn clap_bypass_preserves_editor_session_while_stopped_and_playing() {
         },
         bypass: true,
         sidechain: None,
+        automation: Default::default(),
     });
     let app = Daw::new(p);
     let mut audio = TestAudio::start_paused(&app.model.borrow().project).unwrap();

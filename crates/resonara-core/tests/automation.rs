@@ -1,16 +1,19 @@
 use resonara_core::{
-    AutomationLane, AutomationPoint, AutomationTarget, Clip, ClipEdit, Controls, Cycle, Engine,
-    Project, Track, fader, live::Playback,
+    AutomationLane, AutomationPoint, AutomationTarget, ClapInsert, Clip, ClipEdit, Controls, Curve,
+    Cycle, Engine, Insert, InsertKind, Project, Scale, Track, fader, live::Playback,
 };
 use std::sync::Arc;
 
 fn lane(target: AutomationTarget, points: &[(u64, f32)]) -> AutomationLane {
+    let points = points
+        .iter()
+        .map(|&(at, value)| AutomationPoint { at, value });
     AutomationLane {
-        points: points
-            .iter()
-            .map(|&(at, value)| AutomationPoint { at, value })
-            .collect(),
-        ..AutomationLane::new(target)
+        target,
+        curve: Curve {
+            points: points.collect(),
+            enabled: true,
+        },
     }
 }
 
@@ -61,11 +64,11 @@ fn volume_moves_along_the_fader_and_replaces_its_gain() {
     near(out[9000][1], 0.25);
     // Corners are rounded off within the ramp of some samples.
     for frame in (0..9600).step_by(77) {
-        let value = volume.value_at(frame as f64).unwrap();
+        let value = volume.curve.value_at(Scale::Fader, frame as f64).unwrap();
         assert!((out[frame][0] - value).abs() < 4e-3);
     }
     let mut off = p.clone();
-    off.tracks[0].automation[0].enabled = false;
+    off.tracks[0].automation[0].curve.enabled = false;
     assert!(render(&off, 512).iter().all(|frame| *frame == [0.5; 2]));
 }
 
@@ -119,4 +122,59 @@ fn automation_is_saved_and_checked() {
     ] {
         assert!(project(bad).validate().is_err());
     }
+}
+
+#[test]
+fn a_parameter_curve_belongs_to_its_insert() {
+    let mut p = project(vec![]);
+    let plugin = ClapInsert {
+        library: "missing.clap".into(),
+        plugin_id: "missing".into(),
+        name: "Missing".into(),
+        state: vec![],
+        parameters: serde_json::from_str(
+            r#"[{"id":3,"name":"Mode","min":0,"max":4,"value":1,"stepped":true},
+                {"id":4,"name":"Level","min":-10,"max":10,"value":0},
+                {"id":5,"name":"Meter","min":0,"max":1,"value":0,"read_only":true}]"#,
+        )
+        .unwrap(),
+    };
+    let insert = |kind| Insert {
+        kind,
+        bypass: false,
+        sidechain: None,
+        automation: Default::default(),
+    };
+    p.tracks[0].routing.inserts = vec![
+        insert(InsertKind::Clap { plugin }),
+        insert(InsertKind::Gain { gain: 1. }),
+    ];
+    let track = &mut p.tracks[0];
+    let target = |insert, id| AutomationTarget::Parameter { insert, id };
+    for (insert, id) in [(0, 5), (0, 9), (1, 3), (2, 3)] {
+        assert_eq!(track.scale(target(insert, id)), None);
+    }
+    let points = [(100, 1.), (200, 3.)].map(|(at, value)| AutomationPoint { at, value });
+    for id in [3, 4] {
+        track.curve_mut(target(0, id)).unwrap().points = points.to_vec();
+    }
+    assert!(track.curve_mut(target(2, 3)).is_none());
+    let value = |track: &Track, insert, id, frame| {
+        let scale = track.scale(target(insert, id)).unwrap();
+        track.automation(target(insert, id))?.value_at(scale, frame)
+    };
+    // Whole numbers hold, others glide.
+    assert_eq!(value(track, 0, 3, 199.), Some(1.));
+    assert_eq!(value(track, 0, 3, 200.), Some(3.));
+    near(value(track, 0, 4, 150.).unwrap(), 2.);
+    // The curve moves with the insert, and is saved with it.
+    track.routing.inserts.swap(0, 1);
+    p.validate().unwrap();
+    let back: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+    near(value(&back.tracks[0], 1, 4, 150.).unwrap(), 2.);
+    let mut bad = p.clone();
+    bad.tracks[0].curve_mut(target(1, 4)).unwrap().points[0].at = 300;
+    assert!(bad.validate().is_err());
+    p.tracks[0].automation = vec![lane(target(1, 4), &[(0, 1.)])];
+    assert!(p.validate().is_err());
 }

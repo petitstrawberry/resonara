@@ -18,7 +18,7 @@ pub use resonara_clap::{PluginOwner, WindowChoice};
 pub mod automation;
 pub mod export;
 pub mod fader;
-pub use automation::{AutomationLane, AutomationPoint, AutomationTarget};
+pub use automation::{AutomationLane, AutomationPoint, AutomationTarget, Curve, Scale};
 pub use export::{ExportFormat, SampleDepth};
 pub mod cycle;
 pub use cycle::{Cycle, CycleControl};
@@ -592,6 +592,7 @@ pub(crate) struct RegionSources {
     /// Per track; empty for audio tracks.
     notes: Vec<notes::NoteSchedule>,
     moves: Vec<automation::Moves>,
+    parameters: automation::ParameterMoves,
     duration: u64,
 }
 impl RegionSources {
@@ -613,6 +614,9 @@ impl RegionSources {
         }
         for track in &project.tracks {
             track.validate_automation()?;
+        }
+        for insert in project.channel_routings().flat_map(|r| &r.inserts) {
+            insert.validate_automation()?;
         }
         Ok(Self {
             clips: project
@@ -668,8 +672,16 @@ impl RegionSources {
                 .iter()
                 .map(automation::Moves::prepare)
                 .collect(),
+            parameters: automation::ParameterMoves::prepare(project),
             duration: project.duration(),
         })
+    }
+    pub(crate) fn rest_parameters(
+        &mut self,
+        project: &Project,
+        automated: &mut automation::Automated,
+    ) {
+        self.parameters.rest(project, automated);
     }
 }
 impl Engine {
@@ -1027,6 +1039,7 @@ impl Engine {
                         wrapped,
                         playing: !monitoring,
                     },
+                    &mut self.sources.parameters,
                     |track, block| {
                         if monitoring {
                             return;

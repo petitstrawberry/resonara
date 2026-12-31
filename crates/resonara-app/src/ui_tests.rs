@@ -1111,7 +1111,9 @@ fn automation_is_drawn_on_the_track_and_moves_its_controls() {
     let points = |s: &Daw| {
         let m = s.model.borrow();
         let lanes = &m.project.tracks[0].automation;
-        lanes.first().map_or(vec![], |lane| lane.points.clone())
+        lanes
+            .first()
+            .map_or(vec![], |lane| lane.curve.points.clone())
     };
     // The first point is at the pointer, the second is pulled down.
     ui.click_at(at(100., 28.));
@@ -1147,7 +1149,11 @@ fn automation_is_drawn_on_the_track_and_moves_its_controls() {
     assert_eq!(gain(&s), two[1].value);
     ui.settle();
     ui.click("Automation of Track 0");
-    assert!(!s.model.borrow().project.tracks[0].automation[0].enabled);
+    assert!(
+        !s.model.borrow().project.tracks[0].automation[0]
+            .curve
+            .enabled
+    );
     assert_eq!(gain(&s), before);
 
     // An abandoned move leaves nothing behind.
@@ -1166,11 +1172,87 @@ fn automation_is_drawn_on_the_track_and_moves_its_controls() {
     let m = s.model.borrow();
     let lanes = &m.project.tracks[0].automation;
     assert_eq!((lanes.len(), lanes[1].target), (2, AutomationTarget::Pan));
-    assert_eq!(lanes[1].points[0].value, 1.);
+    assert_eq!(lanes[1].curve.points[0].value, 1.);
     drop(m);
     ui.click("Automation");
     assert!(!s.automation_shown.get());
     assert_eq!(s.row.get(), row);
+}
+
+#[test]
+fn a_parameter_is_chosen_and_drawn_and_follows_its_insert() {
+    use resonara_core::{AutomationTarget, ClapInsert, Insert, InsertKind};
+    let mut p = project();
+    let insert = |name: &str| Insert {
+        kind: InsertKind::Clap {
+            plugin: ClapInsert {
+                library: "missing.clap".into(),
+                plugin_id: name.into(),
+                name: name.into(),
+                state: vec![],
+                parameters: vec![resonara_core::ClapParameter {
+                    id: 4,
+                    name: "Threshold".into(),
+                    min: -60.,
+                    max: 0.,
+                    value: -6.,
+                    stepped: false,
+                    read_only: false,
+                    hidden: false,
+                }],
+            },
+        },
+        bypass: false,
+        sidechain: None,
+        automation: Default::default(),
+    };
+    p.tracks[0].routing.inserts = vec![insert("First"), insert("Second")];
+    let s = Daw::new(p);
+    let mut ui = Screen::new(&s, WIDE);
+    s.toggle_automation();
+    ui.settle();
+    ui.click("Automated value of Track 0");
+    let item = |ui: &Screen, label: &str| {
+        let nodes = ui.nodes();
+        let found = nodes.into_iter().find(|n| {
+            n.properties.role == AccessibilityRole::MenuItem && n.properties.label == label
+        });
+        center(&found.unwrap_or_else(|| panic!("no item {label}")))
+    };
+    let at = item(&ui, "First…");
+    ui.click_at(at);
+    assert!(s.dialog.get() == Dialog::ParameterPicker(0, 0));
+    ui.settle();
+    ui.click("Automate Threshold");
+    assert!(s.dialog.get() == Dialog::None);
+    ui.settle();
+    let shown = |s: &Daw| s.model.borrow().channels[0].automation.get();
+    let target = |insert| AutomationTarget::Parameter { insert, id: 4 };
+    assert_eq!(shown(&s), target(0));
+    let text = |s: &Daw| s.model.borrow().channels[0].parameter_text.get();
+    assert_eq!(text(&s), "-6.00");
+
+    let b = ui.one("Regions of Track 0").bounds;
+    ui.click_at(Point::new(b.origin.x + 100., b.origin.y + 28.));
+    let value = |s: &Daw, insert| {
+        let m = s.model.borrow();
+        let curve = m.project.tracks[0].curve(target(insert));
+        curve.map(|curve| curve.points[0].value)
+    };
+    assert!(value(&s, 0).unwrap() > -2.);
+    assert_ne!(text(&s), "-6.00");
+    // The mixer is not touched by it.
+    assert!(!s.automated(0, AutomationTarget::Volume));
+    s.move_insert_to(RoutingTarget::Track(0), 0, 1);
+    assert_eq!(shown(&s), target(1));
+    assert!(value(&s, 0).is_none() && value(&s, 1).is_some());
+    s.remove_insert(RoutingTarget::Track(0), 0);
+    assert_eq!(shown(&s), target(0));
+    assert!(value(&s, 0).is_some());
+    s.remove_insert(RoutingTarget::Track(0), 0);
+    assert_eq!(shown(&s), AutomationTarget::Volume);
+    s.undo(false);
+    assert!(value(&s, 0).is_some());
 }
 
 #[test]

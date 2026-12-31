@@ -1,4 +1,5 @@
-//! Notes sent to instruments, in the dialect that their note port accepts.
+//! Events of a block: notes for instruments, in the dialect that their note port
+//! accepts, and parameter values.
 use super::*;
 
 /// Notes accepted in one block.
@@ -65,38 +66,99 @@ impl NoteDialect {
     }
 }
 
+/// Parameter values accepted in one block.
+pub const MAX_PARAMETER_EVENTS: usize = 1024;
+
+/// A new value of a parameter during a block.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParameterEvent {
+    /// Frames from the start of the block.
+    pub time: u32,
+    pub id: u32,
+    pub value: f64,
+}
+
+/// In time order and inside the block.
+pub(super) fn valid_parameters(parameters: &[ParameterEvent], frames: usize) -> bool {
+    parameters.len() <= MAX_PARAMETER_EVENTS
+        && parameters
+            .windows(2)
+            .all(|pair| pair[0].time <= pair[1].time)
+        && parameters
+            .iter()
+            .all(|event| (event.time as usize) < frames && event.value.is_finite())
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 union Event {
     header: clap_event_header,
     note: clap_event_note,
     midi: clap_event_midi,
+    parameter: clap_event_param_value,
 }
 
 /// Preallocated events of one block.
-pub(super) struct NoteQueue {
-    dialect: NoteDialect,
+pub(super) struct EventQueue {
+    /// None for effects, which take no notes.
+    dialect: Option<NoteDialect>,
     events: Vec<Event>,
 }
-impl NoteQueue {
-    pub(super) fn new(dialect: NoteDialect) -> Self {
+impl EventQueue {
+    pub(super) fn new(dialect: Option<NoteDialect>) -> Self {
+        let notes = dialect.map_or(0, |_| MAX_NOTE_EVENTS);
         Self {
             dialect,
-            events: Vec::with_capacity(MAX_NOTE_EVENTS),
+            events: Vec::with_capacity(notes + MAX_PARAMETER_EVENTS),
         }
     }
-    /// The returned list borrows this queue until the next call. `notes` has
-    /// passed `valid`, so the storage never grows.
-    pub(super) fn fill(&mut self, notes: &[NoteEvent]) -> clap_input_events {
+    pub(super) fn takes_notes(&self) -> bool {
+        self.dialect.is_some()
+    }
+    /// The returned list borrows this queue until the next call. Both kinds have
+    /// passed their check, so the storage never grows. A value applies to the
+    /// notes that begin with it.
+    pub(super) fn fill(
+        &mut self,
+        notes: &[NoteEvent],
+        parameters: &[ParameterEvent],
+    ) -> clap_input_events {
         self.events.clear();
-        for note in notes {
-            self.events.push(self.dialect.event(note));
+        let mut parameters = parameters.iter().peekable();
+        if let Some(dialect) = self.dialect {
+            for note in notes {
+                while let Some(event) = parameters.next_if(|event| event.time <= note.time) {
+                    self.events.push(parameter_event(event));
+                }
+                self.events.push(dialect.event(note));
+            }
         }
+        self.events.extend(parameters.map(parameter_event));
         clap_input_events {
             ctx: (&self.events as *const Vec<Event>).cast_mut().cast(),
             size: Some(queue_size),
             get: Some(queue_get),
         }
+    }
+}
+fn parameter_event(event: &ParameterEvent) -> Event {
+    Event {
+        parameter: clap_event_param_value {
+            header: clap_event_header {
+                size: size_of::<clap_event_param_value>() as u32,
+                time: event.time,
+                space_id: CLAP_CORE_EVENT_SPACE_ID,
+                type_: CLAP_EVENT_PARAM_VALUE,
+                flags: 0,
+            },
+            param_id: event.id,
+            cookie: ptr::null_mut(),
+            note_id: -1,
+            port_index: -1,
+            channel: -1,
+            key: -1,
+            value: event.value,
+        },
     }
 }
 impl NoteDialect {

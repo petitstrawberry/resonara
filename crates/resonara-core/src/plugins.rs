@@ -384,10 +384,20 @@ pub(crate) fn snapshot_live(
     owner: &PluginOwner,
     previous: &ClapInsert,
     force: bool,
+    automated: impl Fn(u32) -> bool,
 ) -> Result<Option<ClapInsert>> {
+    let announced = owner.has_changed();
     let Some((values, state)) = owner.editor_snapshot(force)? else {
         return Ok(None);
     };
+    // Where automation has moved a parameter is not an edit.
+    let mut moved = values.iter().filter(|(id, value)| {
+        let known = previous.parameters.iter().find(|p| p.id == *id);
+        known.is_some_and(|parameter| parameter.value != *value)
+    });
+    if !announced && moved.clone().count() > 0 && moved.all(|(id, _)| automated(*id)) {
+        return Ok(None);
+    }
     let mut insert = previous.clone();
     insert.state = state;
     for parameter in &mut insert.parameters {

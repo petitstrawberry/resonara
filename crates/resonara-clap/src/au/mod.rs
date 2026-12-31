@@ -190,6 +190,8 @@ struct Adapter {
     // Only the audio thread uses these two, and `activate` before it exists.
     block: Cell<Option<Block>>,
     time: Cell<f64>,
+    /// The thread that applies values of the host at the moment, or 0.
+    applying: AtomicUsize,
     gui: gui::Gui,
 }
 #[derive(Clone)]
@@ -269,6 +271,7 @@ unsafe extern "C" fn create(
         rate: Cell::new(48000.),
         block: Cell::new(None),
         time: Cell::new(0.),
+        applying: AtomicUsize::new(0),
         gui: gui::Gui::default(),
     });
     adapter.descriptor.features = adapter._features.as_ptr();
@@ -394,8 +397,8 @@ impl Adapter {
             flags: info.flags,
         })
     }
-    fn write_parameter(&self, id: u32, value: f64) {
-        unsafe { AudioUnitSetParameter(self.unit.get(), id, GLOBAL, 0, value as f32, 0) };
+    fn write_parameter(&self, id: u32, value: f64, offset: u32) {
+        unsafe { AudioUnitSetParameter(self.unit.get(), id, GLOBAL, 0, value as f32, offset) };
     }
     /// Apply the parameter values among the events of the host.
     unsafe fn apply(&self, events: *const clap_input_events) {
@@ -405,6 +408,8 @@ impl Adapter {
         let (Some(size), Some(get)) = (events.size, events.get) else {
             return;
         };
+        self.applying
+            .store(loader::thread_token(), Ordering::Relaxed);
         for index in 0..unsafe { size(events) } {
             let Some(header) = (unsafe { get(events, index).as_ref() }) else {
                 continue;
@@ -414,9 +419,10 @@ impl Adapter {
                 let event = unsafe {
                     &*(header as *const clap_event_header).cast::<clap_event_param_value>()
                 };
-                self.write_parameter(event.param_id, event.value);
+                self.write_parameter(event.param_id, event.value, event.header.time);
             }
         }
+        self.applying.store(0, Ordering::Relaxed);
     }
     unsafe fn host_extension<T>(&self, id: &CStr) -> Option<&T> {
         unsafe {
@@ -486,6 +492,10 @@ unsafe extern "C" fn parameter_listener(
 ) {
     unsafe {
         let this = &*context.cast::<Adapter>();
+        // The host knows the values that it sets itself.
+        if this.applying.load(Ordering::Relaxed) == loader::thread_token() {
+            return;
+        }
         if let Some(state) = this.host_extension::<clap_host_state>(CLAP_EXT_STATE)
             && let Some(mark) = state.mark_dirty
         {

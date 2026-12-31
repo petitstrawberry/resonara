@@ -24,6 +24,7 @@ fn unit(id: &str) -> Insert {
         kind: InsertKind::Clap { plugin },
         bypass: false,
         sidechain: None,
+        automation: Default::default(),
     }
 }
 /// One frame of sound at `AT`.
@@ -230,10 +231,8 @@ fn automation_meets_the_sound_behind_a_late_plugin() {
     let steady = export(&project(vec![track.clone()]), "steady");
     assert!(latency(&project(vec![track.clone()])) > 32);
     let step = |at, value| AutomationPoint { at, value };
-    track.automation = vec![AutomationLane {
-        points: vec![step(0, 1.), step(2000, 1.), step(2000, 0.)],
-        ..AutomationLane::new(AutomationTarget::Volume)
-    }];
+    track.curve_mut(AutomationTarget::Volume).unwrap().points =
+        vec![step(0, 1.), step(2000, 1.), step(2000, 0.)];
     let moved = export(&project(vec![track]), "moved");
     let frames = |samples: &[f32], from: usize, to: usize| samples[from..to].to_vec();
     let before = [&moved, &steady].map(|samples| frames(samples, 0, 1960));
@@ -245,6 +244,45 @@ fn automation_meets_the_sound_behind_a_late_plugin() {
     );
     assert!(loudest(&frames(&moved, 1900, 1960)).1 > 0.05);
     assert_eq!(loudest(&frames(&moved, 2040, 4800)).1, 0.);
+}
+
+#[test]
+fn a_parameter_moves_during_playback_and_returns_without_its_curve() {
+    let mut track = impulse("Tone", 0., vec![unit(LOW_PASS)]);
+    let samples = (0..48_000).map(|i| [(i as f32 * 0.8).sin() * 0.5; 2]);
+    let clip = &mut track.clips[0];
+    clip.samples = Arc::new(samples.collect());
+    clip.frames = 48_000;
+    let cutoff = track.routing.inserts[0].plugin().unwrap().parameters[0].id;
+    let target = AutomationTarget::Parameter {
+        insert: 0,
+        id: cutoff,
+    };
+    let point = |at, value| AutomationPoint { at, value };
+    let mut song = project(vec![track]);
+    let plain = export(&song, "plain");
+    song.tracks[0].curve_mut(target).unwrap().points = vec![
+        point(0, 20_000.),
+        point(12_000, 20_000.),
+        point(12_000, 50.),
+    ];
+    let moved = export(&song, "cutoff");
+    assert!(loudest(&moved[6000..11_900]).1 > 0.4);
+    assert!(loudest(&moved[16_000..40_000]).1 < 0.05);
+
+    let (mut playback, mut renderer) = Playback::new(&song, song.sample_rate, 0, false).unwrap();
+    let mut block = vec![0f32; 2 * 16_000];
+    renderer.render(&mut block, 2);
+    assert!(loudest(&block[2 * 15_000..]).1 < 0.05);
+    // The unit is at the end of the curve now, which nobody has edited.
+    assert!(playback.poll_plugins(true).unwrap().is_empty());
+    song.tracks[0].remove_curve(target);
+    playback.update(&song).unwrap();
+    renderer.render(&mut block, 2);
+    let settled = loudest(&block[2 * 8000..]).1;
+    assert!((settled - loudest(&plain[24_000..30_000]).1).abs() < 0.01);
+    assert!(playback.poll_plugins(true).unwrap().is_empty());
+    drop(renderer);
 }
 
 /// `RESONARA_TEST_SIDECHAIN` holds the ID of a unit and the values of parameters

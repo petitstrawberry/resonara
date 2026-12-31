@@ -1,7 +1,7 @@
 //! Persistent channel routing, validated without allocating DSP or audio buffers.
 //! Structural edits are applied by preparing a new Engine outside the callback.
 use crate::{
-    ClapInsert, Project, Result, Track,
+    ClapInsert, Curve, Project, Result, Track,
     graph::{Node, NodeId, Processor, Route, RoutingGraph},
 };
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,9 @@ pub struct Insert {
     /// What the plug-in listens to beside its own channel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidechain: Option<SidechainSource>,
+    /// Parameters of the plug-in along the arrangement, by their ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub automation: BTreeMap<u32, Curve>,
 }
 /// A channel after its inserts and before its fader.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -389,6 +392,7 @@ impl Project {
         }
         for routing in self.channel_routings() {
             for insert in &routing.inserts {
+                insert.validate_automation()?;
                 match insert.kind {
                     InsertKind::Clap { ref plugin } => plugin.validate()?,
                     InsertKind::Gain { gain } if !gain.is_finite() => {
