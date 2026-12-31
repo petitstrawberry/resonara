@@ -1,4 +1,5 @@
 //! Control-thread preparation and bounded, lock-free audio graph handoff.
+use crate::graph::{Compensation, LatencyPlan};
 use crate::{Controls, Engine, OutputSample, PluginOwner, Project, RegionSources, Result};
 use std::{
     collections::HashMap,
@@ -59,10 +60,12 @@ impl PluginSlot {
 
 enum PreparedUpdate {
     Graph(Box<Engine>),
-    Sources {
+    /// Parts of the running graph.
+    Parts {
         /// The Engine allocation identifies the exact routing generation.
         generation: usize,
-        sources: RegionSources,
+        sources: Option<RegionSources>,
+        compensation: Option<Compensation>,
     },
 }
 
@@ -91,6 +94,9 @@ pub struct Playback {
     owners: HashMap<usize, Vec<(PluginSlot, PluginOwner)>>,
     project: Project,
     current: usize,
+    /// Of the current generation, with the latencies that are compensated.
+    plan: LatencyPlan,
+    latencies: Vec<u32>,
     device_rate: u32,
     pub controls: Arc<Controls>,
     _owner_thread: PhantomData<Rc<()>>,
@@ -119,11 +125,11 @@ impl Playback {
             device_rate,
             start,
         )?);
+        let prepared = engine.take_keyed_plugin_owners();
+        let latencies = latencies(&prepared)?;
+        let plan = engine.latency_plan();
         let mut owners = HashMap::new();
-        owners.insert(
-            (&*engine as *const Engine) as usize,
-            engine.take_keyed_plugin_owners(),
-        );
+        owners.insert((&*engine as *const Engine) as usize, prepared);
         let slots = Arc::new(Slots {
             pending: AtomicPtr::new(ptr::null_mut()),
             retired: AtomicPtr::new(ptr::null_mut()),
@@ -139,6 +145,8 @@ impl Playback {
                 owners,
                 project: project.clone(),
                 current,
+                plan,
+                latencies,
                 device_rate,
                 controls,
                 _owner_thread: PhantomData,
@@ -214,7 +222,7 @@ impl Playback {
                 .unavailable_plugins
                 .store(missing, Ordering::Relaxed);
             if let Some(sources) = sources {
-                self.publish_sources(sources);
+                self.publish(Some(sources), None);
             }
             self.project = project.clone();
             return Ok(());
@@ -246,6 +254,8 @@ impl Playback {
         self.close_editors()?;
         let owners = engine.take_keyed_plugin_owners();
         let generation = (&*engine as *const Engine) as usize;
+        self.latencies = latencies(&owners)?;
+        self.plan = engine.latency_plan();
         self.owners.insert(generation, owners);
         let pointer = Box::into_raw(Box::new(PreparedUpdate::Graph(engine)));
         // swap transfers sole ownership of the old pending box to this thread;
@@ -258,28 +268,70 @@ impl Playback {
         Ok(())
     }
 
-    fn publish_sources(&mut self, mut sources: RegionSources) {
+    /// Compensate the latencies that plug-ins have announced since the last call.
+    fn follow_latencies(&mut self) -> Result<()> {
+        let Some(owners) = self.owners.get(&self.current) else {
+            return Ok(());
+        };
+        let mut changed = false;
+        for (_, owner) in owners {
+            changed |= owner.take_latency_changed();
+        }
+        if !changed {
+            return Ok(());
+        }
+        let latencies = latencies(owners)?;
+        if latencies != self.latencies {
+            let compensation = self.plan.compensate(&latencies)?;
+            self.latencies = latencies;
+            self.publish(None, Some(compensation));
+        }
+        Ok(())
+    }
+
+    fn publish(
+        &mut self,
+        mut sources: Option<RegionSources>,
+        mut compensation: Option<Compensation>,
+    ) {
         // There is one producer. Taking the pending command gives this thread
         // exclusive ownership; a racing callback either took it first or sees
         // an empty mailbox for this block. A pending graph must survive newer
         // region edits so the source data can never target the wrong layout.
         let pending = self.slots.pending.swap(ptr::null_mut(), Ordering::AcqRel);
         if !pending.is_null() {
-            let update = unsafe { &mut *pending };
-            if let PreparedUpdate::Graph(engine) = update
-                && (&**engine as *const Engine) as usize == self.current
-            {
-                engine.swap_sources(&mut sources);
-                self.slots.pending.store(pending, Ordering::Release);
-                // `sources` now holds the replaced, unpublished snapshot and
-                // is destroyed here on the control thread.
-                return;
+            match unsafe { &mut *pending } {
+                PreparedUpdate::Graph(engine)
+                    if (&**engine as *const Engine) as usize == self.current =>
+                {
+                    // What is replaced here was never played, and is destroyed
+                    // on this control thread.
+                    if let Some(sources) = &mut sources {
+                        engine.swap_sources(sources);
+                    }
+                    if let Some(compensation) = &mut compensation {
+                        engine.swap_compensation(compensation);
+                    }
+                    self.slots.pending.store(pending, Ordering::Release);
+                    return;
+                }
+                // Keep the other part, which is still to be adopted.
+                PreparedUpdate::Parts {
+                    generation,
+                    sources: waiting_sources,
+                    compensation: waiting_compensation,
+                } if *generation == self.current => {
+                    sources = sources.or_else(|| waiting_sources.take());
+                    compensation = compensation.or_else(|| waiting_compensation.take());
+                }
+                _ => {}
             }
             self.dispose(pending);
         }
-        let update = Box::new(PreparedUpdate::Sources {
+        let update = Box::new(PreparedUpdate::Parts {
             generation: self.current,
             sources,
+            compensation,
         });
         self.slots
             .pending
@@ -326,6 +378,7 @@ impl Playback {
                 owner.service_main_thread()?;
             }
         }
+        self.follow_latencies()?;
         let mut changes = Vec::new();
         if let Some(owners) = self.owners.get(&self.current) {
             for (slot, owner) in owners {
@@ -355,7 +408,7 @@ impl Playback {
             let update = unsafe { Box::from_raw(pointer) };
             let generation = match &*update {
                 PreparedUpdate::Graph(engine) => Some((&**engine as *const Engine) as usize),
-                PreparedUpdate::Sources { .. } => None,
+                PreparedUpdate::Parts { .. } => None,
             };
             drop(update);
             if let Some(generation) = generation {
@@ -391,12 +444,18 @@ impl PlaybackRenderer {
                 next.continue_from(&self.active);
                 std::mem::swap(&mut self.active, next);
             }
-            PreparedUpdate::Sources {
+            PreparedUpdate::Parts {
                 generation,
                 sources,
+                compensation,
             } => {
                 if *generation == (&*self.active as *const Engine) as usize {
-                    self.active.swap_sources(sources);
+                    if let Some(sources) = sources {
+                        self.active.swap_sources(sources);
+                    }
+                    if let Some(compensation) = compensation {
+                        self.active.swap_compensation(compensation);
+                    }
                 }
                 // A mismatched snapshot is retired intact, never dropped in
                 // the callback. Publication normally prevents this case.
@@ -415,6 +474,13 @@ impl PlaybackRenderer {
         self.apply_pending();
         self.active.render(output, channels);
     }
+}
+
+fn latencies(owners: &[(PluginSlot, PluginOwner)]) -> Result<Vec<u32>> {
+    owners
+        .iter()
+        .map(|(_, owner)| Ok(owner.latency()?))
+        .collect()
 }
 
 // Metadata and already-atomic mixer values do not invalidate the prepared graph.
@@ -521,5 +587,46 @@ mod tests {
         }
         drop(renderer);
         playback.collect_retired();
+    }
+
+    /// Other latencies are compensated in the running graph, with the plug-ins
+    /// left as they are and the transport going on.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_changed_latency_exchanges_only_the_delays() {
+        let plugin = crate::plugins::load_installed(&crate::plugins::ClapChoice {
+            library: crate::plugins::AUDIO_UNIT_LIBRARY.into(),
+            plugin_id: "aufx.lmtr.appl".into(),
+            name: String::new(),
+            vendor: String::new(),
+        })
+        .unwrap();
+        let mut project = Project::demo();
+        project.tracks[0].routing.inserts.push(crate::Insert {
+            kind: crate::InsertKind::Clap { plugin },
+            bypass: false,
+        });
+        let (mut playback, mut renderer) = Playback::new(&project, 48_000, 0, false).unwrap();
+        let late = playback.latencies[0];
+        let engine = renderer.engine_mut() as *const Engine;
+        let mut samples = [0.; 2000];
+        renderer.render(&mut samples, 2);
+        renderer.render(&mut samples, 2);
+        let position = |playback: &Playback| playback.controls.position.load(Ordering::Relaxed);
+        assert_eq!(position(&playback), 2000 - u64::from(late));
+        let mut frames = 2000;
+        for next in [late + 300, 0, late] {
+            let compensation = playback.plan.compensate(&[next]).unwrap();
+            // A region edit published at the same time does not displace it.
+            playback.publish(None, Some(compensation));
+            playback.publish(Some(RegionSources::prepare(&project).unwrap()), None);
+            renderer.render(&mut samples, 2);
+            frames += 1000;
+            assert_eq!(renderer.engine_mut().graph_info().latency, next as usize);
+            assert_eq!(position(&playback), frames - u64::from(late));
+            assert_eq!(renderer.engine_mut() as *const Engine, engine);
+            playback.collect_retired();
+        }
+        drop(renderer);
     }
 }

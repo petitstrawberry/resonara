@@ -159,6 +159,8 @@ pub struct GraphInfo {
     pub scratch_bytes: usize,
     pub delay_bytes: usize,
     pub buffer_slots: usize,
+    /// Frames by which the output is late, with every path aligned.
+    pub latency: usize,
     /// Active reachable plug-ins that could not be loaded or activated.
     pub unavailable_plugins: u32,
 }
@@ -179,6 +181,110 @@ struct Input {
     slot: usize,
     gain: f32,
 }
+
+/// Delays a signal by a fixed number of frames, possibly none.
+#[derive(Default)]
+struct DelayLine {
+    ring: Vec<[f32; 2]>,
+    cursor: usize,
+}
+impl DelayLine {
+    fn new(frames: usize) -> Self {
+        Self {
+            ring: vec![[0.; 2]; frames],
+            cursor: 0,
+        }
+    }
+    fn next(&mut self, sample: [f32; 2]) -> [f32; 2] {
+        if self.ring.is_empty() {
+            return sample;
+        }
+        let late = std::mem::replace(&mut self.ring[self.cursor], sample);
+        self.cursor += 1;
+        if self.cursor == self.ring.len() {
+            self.cursor = 0;
+        }
+        late
+    }
+    fn clear(&mut self) {
+        self.ring.fill([0.; 2]);
+        self.cursor = 0;
+    }
+}
+
+/// What the compensation depends on besides the latencies: for each operation,
+/// the operations that feed it and its plug-in, counted in schedule order.
+#[derive(Clone, Default)]
+pub(crate) struct LatencyPlan {
+    operations: Vec<(Vec<usize>, Option<usize>)>,
+    /// Bytes left for the delays.
+    budget: usize,
+}
+impl LatencyPlan {
+    /// Delay whatever would arrive early anywhere, for plug-ins with these
+    /// latencies.
+    pub(crate) fn compensate(&self, latencies: &[u32]) -> Result<Compensation> {
+        let mut arrivals: Vec<usize> = Vec::with_capacity(self.operations.len());
+        let mut frames = 0usize;
+        let mut result = Compensation::default();
+        // Check the size before allocating: collect lengths first.
+        let mut lengths = Vec::with_capacity(self.operations.len());
+        for (inputs, plugin) in &self.operations {
+            let latest = inputs.iter().map(|&from| arrivals[from]).max().unwrap_or(0);
+            let own = plugin
+                .and_then(|plugin| latencies.get(plugin))
+                .map_or(0, |&frames| frames as usize);
+            let waits: Vec<_> = inputs.iter().map(|&from| latest - arrivals[from]).collect();
+            frames = waits
+                .iter()
+                .try_fold(frames.saturating_add(own), |sum, &wait| {
+                    sum.checked_add(wait)
+                })
+                .ok_or("Latency compensation size overflow")?;
+            lengths.push((waits, own));
+            arrivals.push(latest + own);
+        }
+        result.bytes = frames
+            .checked_mul(std::mem::size_of::<[f32; 2]>())
+            .filter(|bytes| *bytes <= self.budget)
+            .ok_or("Latency compensation budget exceeded")?;
+        // The output is the last operation of the schedule.
+        result.latency = arrivals.last().copied().unwrap_or(0);
+        result.operations = lengths
+            .into_iter()
+            .map(|(waits, own)| OperationDelays {
+                inputs: waits.into_iter().map(DelayLine::new).collect(),
+                dry: DelayLine::new(own),
+            })
+            .collect();
+        Ok(result)
+    }
+}
+#[derive(Default)]
+struct OperationDelays {
+    /// In the order of the operation's inputs.
+    inputs: Vec<DelayLine>,
+    /// The way past a bypassed insert, as late as the insert itself.
+    dry: DelayLine,
+}
+/// Delays that let every path of a graph arrive together.
+#[derive(Default)]
+pub(crate) struct Compensation {
+    operations: Vec<OperationDelays>,
+    /// Of the graph's output.
+    pub latency: usize,
+    bytes: usize,
+}
+impl Compensation {
+    fn clear(&mut self) {
+        for delays in &mut self.operations {
+            for line in &mut delays.inputs {
+                line.clear();
+            }
+            delays.dry.clear();
+        }
+    }
+}
 enum RuntimeProcessor {
     Clap(RealtimePlugin),
     MissingClap,
@@ -189,10 +295,7 @@ enum RuntimeProcessor {
     },
     MissingInstrument,
     Plain(Processor),
-    Delay {
-        ring: Vec<[f32; 2]>,
-        cursor: usize,
-    },
+    Delay(DelayLine),
     OnePole {
         coefficient: f32,
         previous: [f32; 2],
@@ -367,6 +470,8 @@ pub struct CompiledGraph {
     plugin_owners: Vec<PluginOwner>,
     scratch: Vec<[f32; 2]>,
     output_slot: usize,
+    plan: LatencyPlan,
+    compensation: Compensation,
     info: GraphInfo,
     counts: RenderCounts,
 }
@@ -630,10 +735,7 @@ impl CompiledGraph {
                             }
                         }
                     }
-                    Processor::Delay { frames } => RuntimeProcessor::Delay {
-                        ring: vec![[0.0; 2]; frames],
-                        cursor: 0,
-                    },
+                    Processor::Delay { frames } => RuntimeProcessor::Delay(DelayLine::new(frames)),
                     Processor::OnePole { coefficient } => RuntimeProcessor::OnePole {
                         coefficient,
                         previous: [0.0; 2],
@@ -655,21 +757,53 @@ impl CompiledGraph {
                     insert_control: None,
                 }
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let mut positions = vec![0; graph.nodes.len()];
+        for (position, &index) in order.iter().enumerate() {
+            positions[index] = position;
+        }
+        let mut plugins = 0;
+        let plan = LatencyPlan {
+            operations: order
+                .iter()
+                .zip(&operations)
+                .map(|(&index, op)| {
+                    let inputs = incoming[index].iter().map(|&(from, _)| positions[from]);
+                    let plugin = matches!(
+                        op.processor,
+                        RuntimeProcessor::Clap(_) | RuntimeProcessor::Instrument { .. }
+                    )
+                    .then(|| {
+                        plugins += 1;
+                        plugins - 1
+                    });
+                    (inputs.collect(), plugin)
+                })
+                .collect(),
+            budget: limits.max_delay_bytes - delay_bytes,
+        };
+        let latencies = plugin_owners
+            .iter()
+            .map(PluginOwner::latency)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let compensation = plan.compensate(&latencies)?;
         Ok(Self {
             operations,
             plugin_owners,
             scratch: vec![[0.0; 2]; scratch_frames],
             output_slot: slots[output],
+            plan,
             info: GraphInfo {
                 nodes: order.len(),
                 edges,
                 quantum: limits.quantum,
                 scratch_bytes,
-                delay_bytes,
+                delay_bytes: delay_bytes + compensation.bytes,
                 buffer_slots,
+                latency: compensation.latency,
                 unavailable_plugins,
             },
+            compensation,
             counts: RenderCounts::default(),
         })
     }
@@ -695,6 +829,16 @@ impl CompiledGraph {
             .zip(self.take_plugin_owners())
             .filter_map(|(slot, owner)| slot.map(|slot| (slot, owner)))
             .collect()
+    }
+    pub(crate) fn latency_plan(&self) -> LatencyPlan {
+        self.plan.clone()
+    }
+    /// Exchange the delays for others of the same plan. The caller frees the
+    /// old ones, so that this can run on the audio thread.
+    pub(crate) fn swap_compensation(&mut self, next: &mut Compensation) {
+        std::mem::swap(&mut self.compensation, next);
+        self.info.latency = self.compensation.latency;
+        self.info.delay_bytes = self.info.delay_bytes - next.bytes + self.compensation.bytes;
     }
     pub(crate) fn set_insert_controls(&mut self, controls: &[(NodeId, usize)]) {
         for op in &mut self.operations {
@@ -755,6 +899,7 @@ impl CompiledGraph {
         })
     }
     pub(crate) fn reset_transport(&mut self) {
+        self.compensation.clear();
         for op in &mut self.operations {
             match &mut op.processor {
                 RuntimeProcessor::Clap(plugin) => plugin.reset_transport(),
@@ -762,10 +907,7 @@ impl CompiledGraph {
                     plugin.reset_transport();
                     voices.clear();
                 }
-                RuntimeProcessor::Delay { ring, cursor } => {
-                    ring.fill([0.; 2]);
-                    *cursor = 0;
-                }
+                RuntimeProcessor::Delay(line) => line.clear(),
                 RuntimeProcessor::OnePole { previous, .. } => *previous = [0.; 2],
                 _ => {}
             }
@@ -795,10 +937,14 @@ impl CompiledGraph {
     ) -> bool {
         debug_assert!(frames > 0 && frames <= self.info.quantum);
         let quantum = self.info.quantum;
-        for op in &mut self.operations {
+        for (op, delays) in self
+            .operations
+            .iter_mut()
+            .zip(&mut self.compensation.operations)
+        {
             let start = op.slot * quantum;
             self.scratch[start..start + frames].fill([0.0; 2]);
-            for input in &op.inputs {
+            for (input, line) in op.inputs.iter().zip(&mut delays.inputs) {
                 let input_start = input.slot * quantum;
                 debug_assert_ne!(input.slot, op.slot);
                 // Split the arena once per edge, exposing disjoint contiguous
@@ -813,7 +959,8 @@ impl CompiledGraph {
                     let (before, after) = self.scratch.split_at_mut(input_start);
                     (&mut before[start..start + frames], &after[..frames])
                 };
-                for (output, sample) in output.iter_mut().zip(input_block) {
+                for (output, &sample) in output.iter_mut().zip(input_block) {
+                    let sample = line.next(sample);
                     output[0] += sample[0] * input.gain;
                     output[1] += sample[1] * input.gain;
                 }
@@ -827,8 +974,17 @@ impl CompiledGraph {
                 {
                     return false;
                 }
+                for sample in block {
+                    *sample = delays.dry.next(*sample);
+                }
                 op.calls = op.calls.saturating_add(1);
                 continue;
+            }
+            // Keep the dry way filled for a bypass at any time.
+            if !delays.dry.ring.is_empty() {
+                for sample in block.iter() {
+                    delays.dry.next(*sample);
+                }
             }
             match &mut op.processor {
                 RuntimeProcessor::Clap(plugin) => {
@@ -888,13 +1044,9 @@ impl CompiledGraph {
                         sample[1] *= gain;
                     }
                 }
-                RuntimeProcessor::Delay { ring, cursor } => {
+                RuntimeProcessor::Delay(line) => {
                     for sample in block {
-                        std::mem::swap(sample, &mut ring[*cursor]);
-                        *cursor += 1;
-                        if *cursor == ring.len() {
-                            *cursor = 0;
-                        }
+                        *sample = line.next(*sample);
                     }
                 }
                 RuntimeProcessor::OnePole {

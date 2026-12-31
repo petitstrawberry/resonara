@@ -1094,7 +1094,7 @@ fn an_insert_that_is_not_installed_is_told_when_playback_starts() {
     assert!(
         toasts
             .iter()
-            .any(|toast| toast.text().contains("not installed"))
+            .any(|toast| toast.text().contains("are unavailable"))
     );
     s.stop_audio(true);
 }

@@ -11,6 +11,17 @@ pub struct ClapChoice {
     pub vendor: String,
 }
 
+impl ClapChoice {
+    /// The interface through which the plug-in is used.
+    pub fn format(&self) -> &'static str {
+        if self.library == AUDIO_UNIT_LIBRARY {
+            "Audio Unit"
+        } else {
+            "CLAP"
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct ClapCatalog {
     pub effects: Vec<ClapChoice>,
@@ -225,6 +236,24 @@ pub(super) fn resolve(library: &str) -> Result<PathBuf> {
 /// trusted code during inspection; call only on the owner/control thread.
 pub fn scan_installed() -> ClapCatalog {
     let index = refresh_index();
+    #[cfg(target_os = "macos")]
+    {
+        let mut result = catalog(&index);
+        // The registry describes these without running them.
+        result.effects.extend(
+            resonara_clap::au::discover()
+                .into_iter()
+                .map(|unit| ClapChoice {
+                    library: AUDIO_UNIT_LIBRARY.into(),
+                    plugin_id: unit.id,
+                    name: unit.name,
+                    vendor: unit.vendor,
+                }),
+        );
+        sort(&mut result.effects);
+        result
+    }
+    #[cfg(not(target_os = "macos"))]
     catalog(&index)
 }
 
@@ -266,11 +295,14 @@ fn catalog(index: &Index) -> ClapCatalog {
         }
     }
     for list in [&mut result.effects, &mut result.instruments] {
-        list.sort_by(|a, b| {
-            (&a.name, &a.library, &a.plugin_id).cmp(&(&b.name, &b.library, &b.plugin_id))
-        });
+        sort(list);
     }
     result
+}
+fn sort(list: &mut [ClapChoice]) {
+    list.sort_by(|a, b| {
+        (&a.name, &a.library, &a.plugin_id).cmp(&(&b.name, &b.library, &b.plugin_id))
+    });
 }
 
 fn installed(path: &Path) -> bool {

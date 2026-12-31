@@ -89,7 +89,8 @@ impl Daw {
             3 => match plugins::load_bundled_gain() {
                 Ok(plugin) => InsertKind::Clap { plugin },
                 Err(error) => {
-                    self.dialog_error.set(format!("CLAP unavailable: {error}"));
+                    self.dialog_error
+                        .set(format!("Plug-in unavailable: {error}"));
                     return;
                 }
             },
@@ -232,12 +233,12 @@ impl Daw {
             Ok(updated) => plugin = updated,
             Err(error) => {
                 self.dialog_error
-                    .set(format!("Could not update CLAP: {error}"));
+                    .set(format!("Could not update the plug-in: {error}"));
                 return;
             }
         }
         self.dialog.set(Dialog::None);
-        self.routing_edit(target, "Edit CLAP parameters", |routing| {
+        self.routing_edit(target, "Edit plug-in parameters", |routing| {
             routing
                 .inserts
                 .get_mut(slot)

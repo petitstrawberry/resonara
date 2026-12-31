@@ -168,7 +168,17 @@ separate latched audio-fault behavior below still stops playback.
 - EOF remains the existing hard boundary at `Project::duration()`. Delay/reverb
   tails beyond it are not rendered or exported. A caller can supply a longer
   timeline for experiments, but automatic tail handling is not implemented
-- No general plugin hosting, plugin delay compensation, recording, sidechain policy,
+- Plug-in latency is compensated: an input that would arrive early is delayed
+  until the latest one, and the way past a bypassed insert is as late as the
+  insert. `GraphInfo::latency` is what remains at the output. The delays count
+  towards `max_delay_bytes`
+- The engine keeps the frame that enters the graph apart from the one that is
+  heard. The published position, the metronome, the loop display and the end of
+  playback follow what is heard; exports leave out the late beginning
+- A plug-in that announces another latency while it is active gets new delays
+  through the same mailbox, with its instance and window untouched. The sound
+  drops out for as long as the new latency lasts
+- No recording, sidechain policy,
   sample-accurate automation or feedback SCC execution is claimed. These require separate session/API/lifecycle work
 - Finite gains can still overflow floating-point audio. If a final sample is
   nonfinite, the engine silences it and subsequent output, latches a fault, sets
@@ -283,7 +293,7 @@ only as mixer channels.
   audio clip clears bus selection, preventing shortcuts acting on a hidden track
 
 The first native CLAP effect is integrated through a separate bounded host; see
-[CLAP hosting](clap-host.md). Master inserts, bus solo, PDC, feedback, recording,
+[CLAP hosting](clap-host.md). Master inserts, bus solo, feedback, recording,
 automation, effect-tail extension, and click-free live graph replacement remain
 outside this implementation.
 

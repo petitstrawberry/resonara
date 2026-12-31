@@ -370,21 +370,13 @@ fn playing_missing_plugin_edit_warns_and_bypass_keeps_audio_running() {
             },
         },
     );
-    assert!(
-        s.status
-            .get()
-            .contains("1 unavailable CLAP insert(s) bypassed")
-    );
+    assert!(s.status.get().contains("1 unavailable plug-in(s) bypassed"));
     assert_playback_advances(&s, 1700);
     s.toggle_insert(RoutingTarget::Track(0), 0);
     assert!(!s.status.get().contains("unavailable"));
     assert_playback_advances(&s, 31);
     s.undo(false);
-    assert!(
-        s.status
-            .get()
-            .contains("1 unavailable CLAP insert(s) bypassed")
-    );
+    assert!(s.status.get().contains("1 unavailable plug-in(s) bypassed"));
     assert_playback_advances(&s, 31);
 }
 

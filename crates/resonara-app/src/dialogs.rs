@@ -237,7 +237,7 @@ impl Daw {
             vec![
                 Box::new(VStack::new(keys).spacing(6.).alignment(Alignment::Leading)),
                 Box::new(theme::caption(
-                    "Built-in inserts and native stereo CLAP effects are supported. Recording and MIDI are not.",
+                    "Built-in inserts, CLAP effects and, on macOS, Audio Units are supported. Recording and MIDI are not.",
                 )),
             ],
             vec![self.dialog_button("Done", |s| s.close_dialog(), true)],
@@ -375,9 +375,8 @@ impl Daw {
                 Box::new(
                     row! {
                         vstack! {
-                            Text::new(format!("{} · {}", choice.name, choice.vendor))
-                                .font_size(13.),
-                            theme::caption(format!("{} · {}", choice.library, choice.plugin_id))
+                            Text::new(choice.name.clone()).font_size(13.),
+                            theme::caption(format!("{} · {}", choice.vendor, choice.format()))
                                 .font_size(10.)
                         }
                         .spacing(2.)
@@ -396,7 +395,7 @@ impl Daw {
         let list: AnyView = if count == 0 {
             AnyView::new(
                 theme::caption(if installed == 0 {
-                    "No effects found. Install them in the CLAP folder or set CLAP_PATH."
+                    "No effects found. Install CLAP plug-ins or, on macOS, Audio Units."
                 } else {
                     "No effect has this name or vendor."
                 })
@@ -435,7 +434,7 @@ impl Daw {
         }
         content.push(Box::new(error_text(self.dialog_error.clone(), width - 48.)));
         AnyView::new(sheet(
-            "Installed CLAP effects",
+            "Installed effects",
             "Stereo audio effects for this system. Choose one to add it to the channel.",
             content,
             vec![
@@ -536,7 +535,11 @@ impl Daw {
         content.push(Box::new(error_text(self.dialog_error.clone(), width - 48.)));
         AnyView::new(sheet(
             &plugin.name,
-            "CLAP · parameters",
+            if plugin.is_audio_unit() {
+                "Audio Unit · parameters"
+            } else {
+                "CLAP · parameters"
+            },
             content,
             vec![
                 self.dialog_button("Cancel", |s| s.dialog.set(Dialog::None), false),

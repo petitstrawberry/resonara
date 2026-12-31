@@ -16,6 +16,9 @@ pub const BUNDLED_FREEVERB_LIBRARY: &str = "resonara-freeverb.clap";
 pub const BUNDLED_FREEVERB_ID: &str = "org.resonara.freeverb";
 pub const BUNDLED_SYNTH_LIBRARY: &str = "resonara-synth.clap";
 pub const BUNDLED_SYNTH_ID: &str = "org.resonara.synth";
+/// In place of a library: the plug-in is an Audio Unit, found by its identity
+/// in the registry of macOS.
+pub const AUDIO_UNIT_LIBRARY: &str = "AudioUnit";
 pub const MAX_STATE_BYTES: usize = 1024 * 1024;
 pub const MAX_PROJECT_STATE_BYTES: usize = 16 * MAX_STATE_BYTES;
 pub const MAX_PARAMETERS: usize = 1024;
@@ -80,6 +83,9 @@ impl ClapInsert {
             }
         }
         Ok(())
+    }
+    pub fn is_audio_unit(&self) -> bool {
+        self.library == AUDIO_UNIT_LIBRARY
     }
     pub fn is_bundled_gain(&self) -> bool {
         self.library == BUNDLED_GAIN_LIBRARY && self.plugin_id == BUNDLED_GAIN_ID
@@ -166,7 +172,27 @@ fn bundled_path(library: &str, override_name: &str) -> Result<PathBuf> {
 /// Cheap UI availability hint only. An existing file can still fail ABI/state
 /// validation during preparation; `Controls::unavailable_plugins` reports that.
 pub fn is_available(insert: &ClapInsert) -> bool {
+    if insert.is_audio_unit() {
+        return audio_unit_installed(&insert.plugin_id);
+    }
     library_path(insert).is_ok()
+}
+
+#[cfg(target_os = "macos")]
+fn audio_unit_installed(id: &str) -> bool {
+    resonara_clap::au::is_installed(id)
+}
+#[cfg(not(target_os = "macos"))]
+fn audio_unit_installed(_: &str) -> bool {
+    false
+}
+#[cfg(target_os = "macos")]
+fn load_audio_unit(id: &str) -> Result<HostPlugin> {
+    Ok(HostPlugin::load_audio_unit(id)?)
+}
+#[cfg(not(target_os = "macos"))]
+fn load_audio_unit(_: &str) -> Result<HostPlugin> {
+    Err("Audio Units are available on macOS only".into())
 }
 
 fn library_path(insert: &ClapInsert) -> Result<PathBuf> {
@@ -197,7 +223,11 @@ fn library_path(insert: &ClapInsert) -> Result<PathBuf> {
 
 fn load_inactive(insert: &ClapInsert) -> Result<HostPlugin> {
     insert.validate()?;
-    let mut host = HostPlugin::load(&library_path(insert)?, Some(&insert.plugin_id))?;
+    let mut host = if insert.is_audio_unit() {
+        load_audio_unit(&insert.plugin_id)?
+    } else {
+        HostPlugin::load(&library_path(insert)?, Some(&insert.plugin_id))?
+    };
     // Even an empty blob must be accepted by the effect. Never silently turn
     // a missing/corrupt saved state into a default-sounding successful export.
     host.load_state(&insert.state)?;
@@ -254,7 +284,11 @@ pub fn load_bundled_synth() -> Result<ClapInsert> {
 
 /// Load a catalog identity on the owner/control thread, with default opaque state.
 pub fn load_installed(choice: &ClapChoice) -> Result<ClapInsert> {
-    let mut host = HostPlugin::load(&catalog::resolve(&choice.library)?, Some(&choice.plugin_id))?;
+    let mut host = if choice.library == AUDIO_UNIT_LIBRARY {
+        load_audio_unit(&choice.plugin_id)?
+    } else {
+        HostPlugin::load(&catalog::resolve(&choice.library)?, Some(&choice.plugin_id))?
+    };
     snapshot(&mut host, &choice.library)
 }
 

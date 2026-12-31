@@ -742,7 +742,7 @@ impl Daw {
         if missing == 0 {
             label
         } else {
-            format!("{label} · {missing} unavailable CLAP insert(s) bypassed")
+            format!("{label} · {missing} unavailable plug-in(s) bypassed")
         }
     }
     fn undo(&self, redo: bool) {
@@ -909,13 +909,13 @@ impl Daw {
                 format!("Playing · {}", a.device)
             } else {
                 format!(
-                    "Playing · {} · {missing} unavailable CLAP insert(s) bypassed",
+                    "Playing · {} · {missing} unavailable plug-in(s) bypassed",
                     a.device
                 )
             });
             if missing > 0 {
                 self.warn(format!(
-                    "{missing} CLAP insert(s) are not installed and are bypassed"
+                    "{missing} plug-in(s) are unavailable and are bypassed"
                 ));
             }
             m.audio = Some(a);

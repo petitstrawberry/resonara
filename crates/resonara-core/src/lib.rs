@@ -372,17 +372,21 @@ impl Project {
             },
         )?;
         let mut block = [0f32; 1024];
+        // The compensated paths start late: leave that beginning out.
+        let mut late = engine.graph_info().latency;
         let mut remaining = self.duration();
         while remaining > 0 {
-            let frames = remaining.min(512) as usize;
+            let frames = remaining.saturating_add(late as u64).min(512) as usize;
             engine.render(&mut block[..frames * 2], 2);
             if engine.controls.error.load(Ordering::Relaxed) {
                 return Err("Export stopped after an audio processing failure".into());
             }
-            for s in &block[..frames * 2] {
+            let skipped = late.min(frames);
+            late -= skipped;
+            for s in &block[skipped * 2..frames * 2] {
                 writer.write_sample(*s)?;
             }
-            remaining -= frames as u64;
+            remaining -= (frames - skipped) as u64;
         }
         writer.finalize()?;
         Ok(())
@@ -539,7 +543,11 @@ const MONITOR_SECONDS: u64 = 8;
 pub struct Engine {
     sources: RegionSources,
     pub controls: Arc<Controls>,
+    /// The next frame that enters the graph.
     position: f64,
+    /// The next frame that leaves it, after `wait` more device frames.
+    heard: f64,
+    wait: u64,
     step: f64,
     clock_only: bool,
     /// Ends of the loop, in project frames.
@@ -551,6 +559,8 @@ pub struct Engine {
     monitor: u64,
     device_rate: u32,
     positions: Vec<f64>,
+    /// Of the frames that leave the graph; not a number before the first one.
+    heard_positions: Vec<f64>,
     block_mixers: Vec<graph::BlockMixer>,
     block_bus_mixers: Vec<graph::BlockMixer>,
     block_send_gains: Vec<f32>,
@@ -714,6 +724,8 @@ impl Engine {
             sources,
             controls,
             position: start as f64,
+            heard: start as f64,
+            wait: graph.info().latency as u64,
             step: p.sample_rate as f64 / device_rate as f64,
             clock_only,
             cycle: None,
@@ -723,6 +735,7 @@ impl Engine {
             monitor: 0,
             device_rate,
             positions: vec![0.0; limits.quantum],
+            heard_positions: vec![0.0; limits.quantum],
             block_mixers: vec![graph::BlockMixer::default(); p.tracks.len()],
             block_bus_mixers: vec![graph::BlockMixer::default(); p.buses.len()],
             block_send_gains: vec![0.0; sends],
@@ -747,15 +760,62 @@ impl Engine {
     /// Adopt the exact next sample at a live graph boundary, including the
     /// fractional project-frame position when device and project rates differ.
     pub(crate) fn continue_from(&mut self, previous: &Self) {
-        self.position = if self.step == previous.step {
-            previous.position
+        let scale = if self.step == previous.step {
+            1.
         } else {
-            previous.position * self.step / previous.step
+            self.step / previous.step
         };
+        self.cycle = previous.cycle;
+        self.position = previous.position * scale;
+        self.heard = previous.heard * scale;
+        self.wait = previous.wait;
+        self.retime(previous.graph.info().latency);
         self.faulted = previous.faulted;
         self.controls
             .position
-            .store(self.position as u64, Ordering::Relaxed);
+            .store(self.heard as u64, Ordering::Relaxed);
+    }
+    pub(crate) fn latency_plan(&self) -> graph::LatencyPlan {
+        self.graph.latency_plan()
+    }
+    /// Exchange the delays of the paths without touching the plug-ins.
+    pub(crate) fn swap_compensation(&mut self, next: &mut graph::Compensation) {
+        let before = self.graph.info().latency;
+        self.graph.swap_compensation(next);
+        self.retime(before);
+    }
+    /// The latency was `before`: what is heard goes on in time, so what enters
+    /// the graph has to move.
+    fn retime(&mut self, before: usize) {
+        let latency = self.graph.info().latency;
+        if latency == before {
+            return;
+        }
+        if self.wait > 0 {
+            // Nothing has been heard yet.
+            self.position = self.heard;
+            self.wait = latency as u64;
+            return;
+        }
+        let mut position = self.position + (latency as f64 - before as f64) * self.step;
+        if let Some((start, end)) = self.cycle {
+            let (start, end) = (start as f64, end as f64);
+            if self.position < end && position >= end {
+                position = start + (position - end) % (end - start);
+            } else if self.heard > self.position && position < start {
+                position = end - (start - position) % (end - start);
+            }
+        }
+        self.position = position.max(0.);
+        self.graph.resync_notes();
+    }
+    /// The loop changed: derive what is heard from what enters the graph.
+    fn follow_position(&mut self) {
+        if self.wait == 0 {
+            let heard = self.position - self.graph.info().latency as f64 * self.step;
+            self.heard = heard.max(0.);
+            self.wait = (-heard / self.step).ceil().max(0.) as u64;
+        }
     }
     fn refresh_insert_controls(&mut self) {
         for (bypass, control) in self
@@ -821,9 +881,14 @@ impl Engine {
                 let start = seek & !(1u64 << 63);
                 self.cycle = self.controls.cycle.read(self.cycle);
                 self.position = self.reachable(start) as f64;
+                self.heard = self.position;
+                self.wait = self.graph.info().latency as u64;
                 self.graph.reset_transport();
             }
-            self.cycle = self.controls.cycle.read(self.cycle);
+            let cycle = self.controls.cycle.read(self.cycle);
+            if std::mem::replace(&mut self.cycle, cycle) != cycle {
+                self.follow_position();
+            }
             // Playback that began behind the loop goes on to the end.
             let cycle = self
                 .cycle
@@ -834,6 +899,10 @@ impl Engine {
                 // A block ends with the loop.
                 let left = ((end - self.position) / self.step).ceil().max(1.);
                 frames = frames.min(left as usize);
+                if self.heard < end {
+                    let left = ((end - self.heard) / self.step).ceil().max(1.);
+                    frames = frames.min((left as usize).saturating_add(self.wait as usize));
+                }
             }
             let (chunk, later) = rest.split_at_mut((frames * channels).min(rest.len()));
             rest = later;
@@ -841,15 +910,25 @@ impl Engine {
             let from = self.position;
             let playing = self.controls.playing.load(Ordering::Acquire);
             if !self.faulted && playing {
-                for position in &mut self.positions[..frames] {
+                for (position, heard) in self.positions[..frames]
+                    .iter_mut()
+                    .zip(&mut self.heard_positions)
+                {
                     if !self.clock_only
                         && cycle.is_none()
-                        && self.position >= self.sources.duration as f64
+                        && self.heard >= self.sources.duration as f64
                     {
                         break;
                     }
                     *position = self.position;
                     self.position += self.step;
+                    if self.wait > 0 {
+                        self.wait -= 1;
+                        *heard = f64::NAN;
+                    } else {
+                        *heard = self.heard;
+                        self.heard += self.step;
+                    }
                     active += 1;
                 }
             }
@@ -977,14 +1056,13 @@ impl Engine {
                 self.controls.error.store(true, Ordering::Relaxed);
                 self.controls.playing.store(false, Ordering::Relaxed);
             }
-            // Retain the existing hard EOF boundary for this foundation. Effect
-            // tails, latency compensation and live graph replacement are separate work.
+            // Playback ends with the last region; effect tails are cut there.
             let output = self.graph.output(rendered);
             let mut master_peak = [0.0f32; 2];
             for (index, frame) in chunk.chunks_mut(channels).enumerate() {
                 let mut sum = output.get(index).copied().unwrap_or([0.0; 2]);
-                if metronome_enabled && index < active {
-                    let click = self.metronome.sample(self.positions[index]);
+                if metronome_enabled && index < active && !self.heard_positions[index].is_nan() {
+                    let click = self.metronome.sample(self.heard_positions[index]);
                     sum[0] += click;
                     sum[1] += click;
                 }
@@ -1032,10 +1110,17 @@ impl Engine {
                 self.position = start + (self.position - end) % (end - start);
                 self.graph.repeat_notes();
             }
+            // What is heard follows once it reaches the end of the loop.
+            if let Some((start, end)) = cycle
+                && self.heard >= end
+                && self.position < self.heard
+            {
+                self.heard = start + (self.heard - end) % (end - start);
+            }
         }
         self.controls
             .position
-            .store(self.reachable(self.position as u64), Ordering::Relaxed);
+            .store(self.reachable(self.heard as u64), Ordering::Relaxed);
     }
     /// A position, or the end of the project if playback would stop there.
     fn reachable(&self, frame: u64) -> u64 {

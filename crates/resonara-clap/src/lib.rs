@@ -4,8 +4,10 @@
 //! mono/stereo sidechain and an optional disconnected note input; instruments with
 //! a note input, a stereo main output, silent audio inputs and discarded extra
 //! outputs. Both have generic inactive parameters, opaque state, an optional native
-//! editor and no latency. Loading a DSO executes native code; validation is not a
+//! editor and a latency that the caller compensates. Loading a DSO executes native code; validation is not a
 //! security boundary. Use native binaries built for the OS.
+//!
+//! On macOS, installed Audio Units are used through the same host: see [`au`].
 //!
 //! Create, activate, deactivate, state and destroy on the same owner/main thread.
 //! `RealtimePlugin` may move to an exclusive audio callback; keep its paired
@@ -17,6 +19,8 @@
 //! instance and DSO rather than running illegal callbacks or unloading live code.
 //! Callers should stop/rebuild an insert on `MainThreadRequest`/`RestartRequested`.
 //! Main callbacks are serviced while inactive, never silently called on audio.
+#[cfg(target_os = "macos")]
+pub mod au;
 #[cfg(test)]
 mod compat_tests;
 mod gui;
@@ -116,7 +120,8 @@ pub struct ParameterInfo {
 }
 
 struct SharedLibrary {
-    _library: loader::Library,
+    /// None for what is part of this program.
+    _library: Option<loader::Library>,
     entry: clap_plugin_entry,
     factory: *const clap_plugin_factory,
 }
@@ -196,7 +201,7 @@ impl LibraryLease {
             return Err(Error::new("Invalid CLAP factory"));
         }
         let library = Arc::new(SharedLibrary {
-            _library: library,
+            _library: Some(library),
             entry,
             factory,
         });
@@ -211,6 +216,24 @@ impl LibraryLease {
             library: Some(library),
             path,
         })
+    }
+    /// A factory that is part of this program. It is not in the registry.
+    #[cfg(target_os = "macos")]
+    fn built_in(factory: &'static clap_plugin_factory) -> Self {
+        unsafe extern "C" fn deinit() {}
+        Self {
+            library: Some(Arc::new(SharedLibrary {
+                _library: None,
+                entry: clap_plugin_entry {
+                    clap_version: CLAP_VERSION,
+                    init: None,
+                    deinit: Some(deinit),
+                    get_factory: None,
+                },
+                factory,
+            })),
+            path: PathBuf::new(),
+        }
     }
     fn shared(&self) -> &SharedLibrary {
         self.library.as_ref().unwrap()
@@ -478,6 +501,10 @@ impl HostPlugin {
                 "Only CLAP audio effects and instruments are supported",
             ));
         }
+        Self::create(library, descriptor)
+    }
+    /// Create the plug-in of `descriptor` with the factory of `library`.
+    fn create(library: LibraryLease, descriptor: PluginDescriptor) -> Result<Self> {
         let mut context = Box::new(HostContext::new()?);
         let host = Box::new(clap_host {
             clap_version: CLAP_VERSION,
@@ -764,12 +791,8 @@ impl HostPlugin {
             return Err(Error::new("CLAP activate failed"));
         }
         i.active = true;
-        if let Some(latency) = i.latency
-            && unsafe { latency.get.unwrap()(i.plugin) } != 0
-        {
-            return Err(Error::new("CLAP latency compensation is unsupported"));
-        }
         i.context.latency_changed.store(false, Ordering::Relaxed);
+        i.latency_frames()?;
         if i.context.restart.load(Ordering::Relaxed)
             || i.context.callback.load(Ordering::Relaxed)
             || i.context.rescan.load(Ordering::Relaxed) != 0
@@ -823,6 +846,16 @@ impl Instance {
         } else {
             Some(unsafe { *p })
         }
+    }
+    /// Frames by which the output of the activated plug-in is late.
+    fn latency_frames(&self) -> Result<u32> {
+        let frames = self
+            .latency
+            .map_or(0, |latency| unsafe { latency.get.unwrap()(self.plugin) });
+        if frames > MAX_LATENCY_FRAMES {
+            return Err(Error::new("Plug-in reports an excessive latency"));
+        }
+        Ok(frames)
     }
     fn validate_ports(&self) -> Result<PortLayout> {
         let ports = unsafe { self.extension::<clap_plugin_audio_ports>(CLAP_EXT_AUDIO_PORTS) }
@@ -975,6 +1008,8 @@ impl fmt::Display for ProcessError {
 }
 impl std::error::Error for ProcessError {}
 
+/// More than two seconds at the highest rate.
+pub const MAX_LATENCY_FRAMES: u32 = 1 << 20;
 const MAX_INSTRUMENT_INPUTS: u32 = 4;
 const MAX_INSTRUMENT_OUTPUTS: u32 = 32;
 /// Upper bound of the planar audio channels allocated for one activated plug-in.
@@ -1310,6 +1345,19 @@ impl PluginOwner {
         service_callbacks(i)?;
         gui::service(i)
     }
+    /// Frames by which the plug-in's output is late.
+    pub fn latency(&self) -> Result<u32> {
+        let i = self.instance();
+        i.context.check_owner()?;
+        i.latency_frames()
+    }
+    /// Whether the plug-in announced another latency since the last call.
+    pub fn take_latency_changed(&self) -> bool {
+        self.instance()
+            .context
+            .latency_changed
+            .swap(false, Ordering::Relaxed)
+    }
     pub fn open_editor(&self) -> Result<bool> {
         gui::open(self.instance())
     }
@@ -1406,10 +1454,9 @@ fn service_callbacks(i: &Instance) -> Result<()> {
 fn check_requests(c: &HostContext) -> std::result::Result<(), ProcessError> {
     if c.restart.load(Ordering::Relaxed) {
         Err(ProcessError::RestartRequested)
-    } else if c.latency_changed.load(Ordering::Relaxed)
-        || c.rescan.load(Ordering::Relaxed)
-            & !(CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT | CLAP_PARAM_RESCAN_INFO)
-            != 0
+    } else if c.rescan.load(Ordering::Relaxed)
+        & !(CLAP_PARAM_RESCAN_VALUES | CLAP_PARAM_RESCAN_TEXT | CLAP_PARAM_RESCAN_INFO)
+        != 0
     {
         Err(ProcessError::UnsupportedChange)
     } else {

@@ -125,10 +125,10 @@ impl Daw {
             item("Low-pass", choose(1)),
             item("Delay", choose(2)),
             MenuItemContent::separator(),
-            MenuItemContent::new("CLAP · native effect").enabled(false),
+            MenuItemContent::new("Plug-ins").enabled(false),
             item("Resonara Gain", choose(3)),
             item("Resonara Freeverb", choose(4)),
-            item("Installed CLAP effects…", choose(5)),
+            item("Installed effects…", choose(5)),
         ])
         .width(230.)
     }
