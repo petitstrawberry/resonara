@@ -80,9 +80,9 @@ impl Daw {
             )),
             theme::section_title("Range · seconds"),
             row! {
-                TextField::new(self.cursor.clone()).font_size(12.).frame_width(80.).accessibility_label("Start of the range"),
+                self.keeps_space(TextField::new(self.cursor.clone()).font_size(12.).frame_width(80.).accessibility_label("Start of the range")),
                 theme::caption("to"),
-                TextField::new(self.range_end.clone()).font_size(12.).frame_width(80.).accessibility_label("End of the range")
+                self.keeps_space(TextField::new(self.range_end.clone()).font_size(12.).frame_width(80.).accessibility_label("End of the range"))
             }
             .spacing(6.),
             Button::new("Keep range on track")
@@ -160,6 +160,7 @@ impl Daw {
                 .blur_on_submit(true)
                 .frame_width(f32::INFINITY)
                 .accessibility_label("Name of the channel");
+            let field = self.keeps_space(field);
             let name_row: AnyView = match target {
                 RoutingTarget::Track(_) | RoutingTarget::Master => AnyView::new(field),
                 RoutingTarget::Bus(id) => {

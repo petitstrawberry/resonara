@@ -1127,13 +1127,15 @@ impl Daw {
         let number = |label: &str, state: &State<String>, range, step, submit: Rc<dyn Fn()>| {
             sidebar_row(
                 label,
-                NumberField::new(number_of(state))
-                    .range(range)
-                    .step(step)
-                    .decimals(1)
-                    .on_submit(move || submit())
-                    .frame(FIELD, CONTROL_HEIGHT)
-                    .accessibility_label(label),
+                self.keeps_space(
+                    NumberField::new(number_of(state))
+                        .range(range)
+                        .step(step)
+                        .decimals(1)
+                        .on_submit(move || submit())
+                        .frame(FIELD, CONTROL_HEIGHT)
+                        .accessibility_label(label),
+                ),
             )
         };
         let longest = clip.frames as f64 * 1000. / rate as f64;
@@ -1200,8 +1202,8 @@ impl Daw {
                         }
                         units.changed();
                     }),
-                sidebar_row("Start", editor_field(e.range_start.clone()).on_submit(move || start_field.editor_submit_range()).blur_on_submit(true).frame(WIDE_FIELD, CONTROL_HEIGHT).accessibility_label("Start of the selection")),
-                sidebar_row("End", editor_field(e.range_end.clone()).on_submit(move || end_field.editor_submit_range()).blur_on_submit(true).frame(WIDE_FIELD, CONTROL_HEIGHT).accessibility_label("End of the selection")),
+                sidebar_row("Start", self.keeps_space(editor_field(e.range_start.clone()).on_submit(move || start_field.editor_submit_range()).blur_on_submit(true).frame(WIDE_FIELD, CONTROL_HEIGHT).accessibility_label("Start of the selection"))),
+                sidebar_row("End", self.keeps_space(editor_field(e.range_end.clone()).on_submit(move || end_field.editor_submit_range()).blur_on_submit(true).frame(WIDE_FIELD, CONTROL_HEIGHT).accessibility_label("End of the selection"))),
                 sidebar_row(
                     "Snap to zero",
                     Toggle::new(e.zero_cross.clone())
@@ -1289,6 +1291,7 @@ impl Daw {
             .focusable(e.focused.clone())
             .on_key(move |event| key.editor_key(event))
             .accessibility_label("Waveform");
+        let waveform = self.keeps_space(waveform);
         let waveform = waveform
             .frame(size.width, size.height)
             .on_pointer_hover(keep_place(Area::Waveform, self.pointer.clone()));

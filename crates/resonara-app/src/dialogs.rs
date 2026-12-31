@@ -606,6 +606,64 @@ impl Daw {
         ))
     }
 
+    /// A click leaves the focus on the control it was made on, which would take
+    /// the next Space as another press. Space plays instead, unless the control
+    /// was chosen with Tab or uses the key itself, as `keeps_space` says.
+    fn with_space(&self, content: AnyView) -> AnyView {
+        let (capture, unfocused) = (self.clone(), self.clone());
+        AnyView::new(
+            content
+                .on_event_capture(move |event| match event {
+                    Event::Mouse(MouseEvent::ButtonPressed { .. }) => {
+                        capture.space_plays.set(true);
+                        false
+                    }
+                    Event::Keyboard(key) => capture.space_key(*key),
+                    _ => false,
+                })
+                // While nothing has the focus, the window offers keys to every
+                // view in turn. Here they stop, and the shortcuts are next.
+                .on_key(move |key| unfocused.space_key(key)),
+        )
+    }
+    fn space_key(&self, key: KeyEvent) -> bool {
+        match key {
+            // Tab moved the focus before its release arrives.
+            KeyEvent::Released {
+                keycode: KeyCode::Tab,
+                ..
+            } => {
+                self.space_plays.set(false);
+                false
+            }
+            KeyEvent::Pressed {
+                keycode: KeyCode::Space,
+                modifiers,
+            } if modifiers == KeyModifiers::default() && self.space_plays.get() => {
+                // A key that is held repeats its press.
+                if !self.space_held.replace(true) {
+                    self.handle_key(key);
+                }
+                true
+            }
+            KeyEvent::Released {
+                keycode: KeyCode::Space,
+                ..
+            } => self.space_held.replace(false),
+            _ => false,
+        }
+    }
+    /// A field to write in, or a view with its own use for Space.
+    pub(super) fn keeps_space(&self, view: impl View + Clone + 'static) -> AnyView {
+        let plays = self.space_plays.clone();
+        AnyView::new(view.on_event_capture(move |event| {
+            if matches!(event, Event::Mouse(MouseEvent::ButtonPressed { .. })) {
+                plays.set(false);
+            }
+            false
+        }))
+    }
+
     /// The keys of the window, which rest while text is being edited.
     pub(super) fn with_shortcuts(&self, content: AnyView) -> AnyView {
         let plain = |key: KeyCode| (Shortcut::key(key), key, KeyModifiers::default());
@@ -678,7 +736,7 @@ impl Daw {
             plain(KeyCode::Char('f')),
             plain(KeyCode::F(9)),
         ];
-        let mut view = content;
+        let mut view = self.with_space(content);
         for (shortcut, keycode, modifiers) in keys {
             let s = self.clone();
             view = AnyView::new(view.on_shortcut(shortcut, move || {

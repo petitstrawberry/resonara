@@ -281,6 +281,10 @@ struct Daw {
     view_start: State<f64>,
     view_span: State<f64>,
     focus: State<bool>,
+    /// Whether Space plays, whichever button has the focus.
+    space_plays: Rc<Cell<bool>>,
+    /// Space is held after it played or stopped.
+    space_held: Rc<Cell<bool>>,
     window_id: Rc<Cell<Option<WindowId>>>,
     close_after_save: Rc<Cell<bool>>,
     open_after_save: Rc<Cell<bool>>,
@@ -416,6 +420,8 @@ impl Daw {
             view_start: state(21, 0.),
             view_span: state(22, span),
             focus: state(23, false),
+            space_plays: Rc::new(Cell::new(true)),
+            space_held: Rc::default(),
             window_id: Rc::new(Cell::new(None)),
             close_after_save: Rc::new(Cell::new(false)),
             open_after_save: Rc::new(Cell::new(false)),
@@ -1854,12 +1860,6 @@ impl Daw {
             self.read_directory();
             return;
         }
-        if matches!(action, FileAction::Save | FileAction::Export) && path.exists() && !overwrite {
-            self.dialog_error.set("This file already exists. Click Replace file to overwrite it, or choose another name.".into());
-            return;
-        }
-        self.start_io(action, path);
-    }
         let path = if action == FileAction::Save && !resonara_core::package::supported_path(&path) {
             let mut name = path.into_os_string();
             name.push(".");
@@ -1868,6 +1868,12 @@ impl Daw {
         } else {
             path
         };
+        if matches!(action, FileAction::Save | FileAction::Export) && path.exists() && !overwrite {
+            self.dialog_error.set("This file already exists. Click Replace file to overwrite it, or choose another name.".into());
+            return;
+        }
+        self.start_io(action, path);
+    }
     fn start_io(&self, action: FileAction, path: PathBuf) {
         self.poll_native_editors(true);
         self.native_edit_group.set(false);

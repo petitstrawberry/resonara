@@ -503,6 +503,100 @@ fn letters_are_text_in_a_field_and_shortcuts_elsewhere() {
 }
 
 #[test]
+fn space_plays_and_stops_whatever_was_clicked_before() {
+    let s = Daw::new(project());
+    s.choose(0, None);
+    let mut ui = Screen::new(&s, WIDE);
+    let playing = |s: &Daw| s.model.borrow().audio.is_some();
+    let toggles = |ui: &mut Screen, after: &str| {
+        let undo = undo_count(&s);
+        ui.key(KeyCode::Space);
+        assert!(playing(&s), "Space did not play after {after}");
+        ui.key(KeyCode::Space);
+        assert!(!playing(&s), "Space did not stop after {after}");
+        assert_eq!(undo_count(&s), undo, "Space also pressed {after}");
+    };
+    toggles(&mut ui, "the start");
+    ui.enter("Tempo", "90");
+    toggles(&mut ui, "a submitted field");
+    for button in [
+        "Automation",
+        "Automation",
+        "Region editor",
+        "Mixer",
+        "Metronome",
+        "Hide the inspector",
+    ] {
+        let at = center(&ui.last(button));
+        ui.click_at(at);
+        toggles(&mut ui, button);
+    }
+    assert!(s.metronome.get());
+    for control in ["Mute Track 1", "Solo Track 0", "Pan of Track 0"] {
+        let at = center(&ui.last(control));
+        ui.click_at(at);
+        toggles(&mut ui, control);
+    }
+    let play = "Play / stop";
+    ui.click(play);
+    assert!(playing(&s));
+    ui.key(KeyCode::Space);
+    assert!(!playing(&s));
+    ui.key(KeyCode::Home);
+    assert_eq!(s.playhead.get(), 0.);
+}
+
+#[test]
+fn a_held_space_toggles_once() {
+    let s = Daw::new(project());
+    let mut ui = Screen::new(&s, WIDE);
+    ui.click("Automation");
+    let space = |pressed| {
+        let (keycode, modifiers) = (KeyCode::Space, KeyModifiers::default());
+        Event::Keyboard(if pressed {
+            KeyEvent::Pressed { keycode, modifiers }
+        } else {
+            KeyEvent::Released { keycode, modifiers }
+        })
+    };
+    for _ in 0..4 {
+        ui.send(space(true));
+    }
+    assert!(s.model.borrow().audio.is_some());
+    ui.send(space(false));
+    ui.key(KeyCode::Space);
+    assert!(s.model.borrow().audio.is_none());
+}
+
+#[test]
+fn space_is_text_in_a_field_and_presses_a_button_chosen_with_tab() {
+    let s = Daw::new(project());
+    s.choose(0, None);
+    let mut ui = Screen::new(&s, WIDE);
+    ui.click("Automation");
+    ui.click("Name of the channel");
+    ui.chord(KeyCode::Char('a'), command());
+    for (keycode, c) in [
+        (KeyCode::Char('a'), 'a'),
+        (KeyCode::Space, ' '),
+        (KeyCode::Char('b'), 'b'),
+    ] {
+        let modifiers = KeyModifiers::default();
+        ui.send(Event::Keyboard(KeyEvent::Pressed { keycode, modifiers }));
+        ui.send(Event::Keyboard(KeyEvent::Char { c }));
+        ui.send(Event::Keyboard(KeyEvent::Released { keycode, modifiers }));
+    }
+    ui.key(KeyCode::Enter);
+    assert_eq!(s.model.borrow().project.tracks[0].name, "a b");
+    assert!(s.model.borrow().audio.is_none());
+
+    ui.click("Automation");
+    ui.key(KeyCode::Tab);
+    ui.key(KeyCode::Space);
+    assert!(s.model.borrow().audio.is_none());
+}
+
+#[test]
 fn the_save_shortcut_opens_the_sheet_with_an_unchanged_name() {
     let s = Daw::new(project());
     let mut ui = Screen::new(&s, WIDE);
