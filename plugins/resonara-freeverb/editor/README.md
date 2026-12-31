@@ -19,8 +19,9 @@ presents BGRA frames. Neither adapter creates an application or an event loop.
 The CLAP plugin owns both adapters and their lifetime. Host timers service GUI
 updates on the main thread. GUI changes request a CLAP parameter flush; DSP sees
 only atomics and never accesses ScarletUI objects. Editor teardown precedes
-parent/window destruction. The Scarlet adapter uses the legacy freestanding
-Scarlet runtime; no SWS/window backend is linked into the plugin itself.
+parent/window destruction. On Scarlet the editor uses ScarletUI with the
+target's `std`, linked statically into the plugin; no SWS/window backend is
+linked into the plugin itself.
 
 The crate has its own Cargo workspace and lockfile, using the same pinned
 ScarletUI revision as the host.

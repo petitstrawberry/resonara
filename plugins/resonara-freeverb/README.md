@@ -26,7 +26,7 @@ installation or catalog scan is required for Resonara's bundled Freeverb.
 
 ## Structure and GUI
 
-- `src/`: freestanding CLAP DSP, parameter mailbox, `clap.gui` and timer adapters.
+- `src/`: CLAP DSP, parameter mailbox, `clap.gui` and timer adapters.
 - `editor/`: plugin-owned ScarletUI controls plus platform embedding adapters.
 - `vendor/`: preserved upstream Freeverb reference, CLAP bindings and licenses.
 - `build.py`: platform-specific plugin builder and ABI audits.
@@ -74,7 +74,7 @@ cargo test --locked --manifest-path plugins/resonara-freeverb/Cargo.toml
 python3 plugins/resonara-freeverb/test-build.py
 ```
 
-In the Scarlet toolchain shell (rust-src and readelf/llvm-readelf required):
+In the Scarlet toolchain shell (readelf/llvm-readelf required):
 
 ```sh
 python3 plugins/resonara-freeverb/build.py --arch aarch64 --output artifacts/freeverb-aarch64
@@ -83,9 +83,33 @@ bash scripts/verify-scarlet
 ```
 
 The native builder writes audited plugins, license notices and a build.json report.
-It derives an isolated PIC target and rebuilds core/alloc/compiler_builtins, leaving
-the installed Scarlet target unchanged. Linking uses `-Bsymbolic-functions`;
-`-Bsymbolic` emits loader-rejected DF_SYMBOLIC.
+It builds the cdylib for the installed `aarch64-unknown-scarlet` /
+`riscv64gc-unknown-scarlet` target. With the default `gui` feature the editor
+links that target's prebuilt `std`, as ScarletUI requires; `build.rs` adds the
+loader's link policy: `-z now`, `-z defs`, a version script exporting only
+`clap_entry`, and the `resonara-freeverb.clap` soname. `-Bsymbolic` is not used
+because scarlet-ld rejects DF_SYMBOLIC. The compiler marks the output with
+Scarlet's ELF OSABI; the builder does not rewrite the image.
+
+The plugin carries its own statically linked std, heap and thread-local
+namespace, separate from the host's. Only C ABI values cross the CLAP and
+[scarlet-clap-gui](../../crates/scarlet-clap-gui/README.md) boundaries. Scarlet's
+std keeps thread-locals in the runtime's native TLS slots rather than ELF TLS,
+so the image has no `PT_TLS`, which scarlet-ld rejects in loaded objects. Std
+inside a loaded object does not receive the process environment: `std::env::var`
+reports every variable as unset there, so ScarletUI settings such as
+`SCARLET_UI_FONT_PATH` keep their defaults in the editor.
+
+The audit admits exactly what scarlet-ld loads through `dlopen`: an ELF64
+`ET_DYN` with Scarlet OSABI, no `DT_NEEDED`, imports, interpreter, TLS, IFUNC,
+symbol versions, RPATH/RUNPATH, RELR, TEXTREL, DT_SYMBOLIC or
+`DT_PREINIT_ARRAY`, only `BIND_NOW` in `DT_FLAGS`, only RELATIVE/ABS64/GLOB_DAT
+(AArch64) or RELATIVE/64 (RISC-V) relocations, and `clap_entry` as the only
+exported symbol, since `dlopen` adds every export to the process-wide scope.
+`DT_INIT_ARRAY` is admitted: the loader runs it before `dlopen` returns, and std
+registers its AArch64 outline-atomics setup there.
+`--no-default-features` builds the GUI-less DSP as a freestanding `no_std`
+object with the same target and link policy.
 
 `--arch macos` builds an ad-hoc signed CLAP bundle with embedded Cocoa GUI using the
 macOS host toolchain and Xcode tools. `--arch linux` supports x86-64 Linux.
@@ -110,7 +134,8 @@ clang -fobjc-arc -I /path/to/clap/include -framework Cocoa \
 
 Earlier native AArch64 validation covered loading, wet tail, state, export, exact
 bypass and SAS playback. Embedded Cocoa GUI operation is verified on macOS;
-Scarlet's embedded GUI is cross-built/audited separately from runtime validation.
+Scarlet's std-linked embedded GUI build is cross-built and audited; it has not
+been run in a Scarlet guest.
 
 Older projects using `scarlet-freeverb.clap` / `org.scarlet.freeverb` or
 `freeverb-scarlet.clap` / `org.scarlet.freeverb-scarlet` require their original DSP

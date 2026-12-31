@@ -47,7 +47,9 @@ retains its normal floating-point representation.
   See the [C ABI and lifetime contract](../crates/scarlet-clap-gui/README.md).
   The host owns an SWS window and composites plugin BGRA frames using its SGFX
   backend. Fixed-size parents are supported; resize requests are declined.
-  This is not a standard CLAP API or a Cocoa/X11 handle.
+  This is not a standard CLAP API or a Cocoa/X11 handle. Freeverb links
+  ScarletUI and its own copy of Scarlet's `std` into the plugin object; no Rust
+  object or allocation crosses into the host.
 - Linux: native GUI hosting is not implemented. Generic parameter UI remains
   available; a future adapter must negotiate the window system actually in use.
 

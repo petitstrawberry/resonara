@@ -31,5 +31,7 @@ rejected. It forwards mouse and keyboard events. Wheel, touch, IME and native
 clipboard requests are outside version 1.
 
 Resonara creates an SWS window and composites submitted frames with SGFX.
-Freeverb rasterizes its shared ScarletUI controls in the plugin. Neither side
-passes an SWS ID as a Cocoa/X11 parent or depends on the other side's UI internals.
+Freeverb rasterizes its shared ScarletUI controls in the plugin, which links
+its own copy of Scarlet's `std` and heap; memory allocated on one side must
+never be freed on the other. Neither side passes an SWS ID as a Cocoa/X11
+parent or depends on the other side's UI internals.

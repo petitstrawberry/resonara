@@ -125,17 +125,20 @@ fn event(i: Input) -> Option<Event> {
     Some(match i.kind {
         1 => Event::Mouse(MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x: i.x,
-            y: i.y,
+            x: i.x as f32,
+            y: i.y as f32,
             click_count: i.click_count.clamp(1, 255) as u8,
         }),
         2 => Event::Mouse(MouseEvent::ButtonReleased {
             button: MouseButton::Left,
-            x: i.x,
-            y: i.y,
+            x: i.x as f32,
+            y: i.y as f32,
             click_count: i.click_count.clamp(1, 255) as u8,
         }),
-        3 => Event::Mouse(MouseEvent::Moved { x: i.x, y: i.y }),
+        3 => Event::Mouse(MouseEvent::Moved {
+            x: i.x as f32,
+            y: i.y as f32,
+        }),
         4 => Event::Keyboard(KeyEvent::Pressed {
             keycode: key,
             modifiers: m,
@@ -149,8 +152,8 @@ fn event(i: Input) -> Option<Event> {
         }),
         7 => Event::Mouse(MouseEvent::ButtonCancelled {
             button: MouseButton::Left,
-            x: i.x,
-            y: i.y,
+            x: i.x as f32,
+            y: i.y as f32,
         }),
         _ => return None,
     })

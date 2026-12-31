@@ -120,6 +120,16 @@ them with their licenses under `/usr/lib/clap`. Failed host or effect audits
 prevent staging and image composition. Each selected profile receives its own
 additive local rootfs layer and launcher entry.
 
+Freeverb's Scarlet build links ScarletUI and the target's prebuilt `std`
+statically into its CLAP shared object, built for the installed Scarlet target
+without a derived target or `-Zbuild-std`. The host opens it with `dlopen`
+through the resident `/bin/scarlet-ld`, which admits an object with no
+`DT_NEEDED`, no imports and no ELF TLS; Scarlet's `std` keeps thread-locals in
+the runtime's native TLS slots, so a std object qualifies. The plugin keeps its
+own heap and std state, and its `std::env` sees no variables. The
+[Freeverb README](../plugins/resonara-freeverb/README.md) lists the link policy
+and the ELF audit. Gain remains a freestanding `no_std` object.
+
 For Scarlet's own image recipes, include the
 [native Resonara bundle](../platforms/scarlet/README.md), which installs both
 the app and the standard plugins. An executable-only Cargo layer installs no

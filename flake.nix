@@ -202,7 +202,7 @@
       '';
       plugins = [
         (plugin "resonara-gain" "sha256-AmIexC2WBU/5NSbq63zfYACtA3fhP8CnEIJGdnWDVFw=")
-        (plugin "resonara-freeverb" "sha256-75KzLTeXOV3biA3S+0nwLFfrPuGuPrC+nkFutRrRf9s=")
+        (plugin "resonara-freeverb" "sha256-5jXjr6qAR4Qxh6/Jy/YmLnYCxESxrOYTWP+YIr7CAUs=")
       ];
     # Copied rather than linked: an image stages this tree as it is.
     in pkgs.runCommand "resonara-scarlet-${arch}" {} ''
