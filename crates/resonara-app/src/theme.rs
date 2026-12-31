@@ -12,8 +12,8 @@ pub const ROW_MIN: f32 = 52.;
 pub const ROW_MAX: f32 = 320.;
 /// Width of the track header column beside the timeline.
 pub const HEADER: f32 = 216.;
-/// Height of the ruler above the timeline.
-pub const RULER: f32 = 30.;
+/// Height of the ruler above the timeline: the cycle, the positions and the ticks.
+pub const RULER: f32 = 42.;
 /// Height of the upper part of the ruler, which is for the cycle.
 pub const CYCLE: f32 = 14.;
 /// Width of one channel strip in the mixer.

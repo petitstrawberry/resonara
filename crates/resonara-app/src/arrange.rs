@@ -181,7 +181,7 @@ impl Daw {
                     .tone(TextTone::Secondary)
                     .alignment(Alignment::Leading)
                     .frame(90., 14.)
-                    .offset(x + 4., 2.),
+                    .offset(x + 4., CYCLE),
                 ));
             }
         }
