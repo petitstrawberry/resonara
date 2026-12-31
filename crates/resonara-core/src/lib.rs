@@ -104,6 +104,9 @@ pub struct Project {
     #[serde(default)]
     pub buses: Vec<Bus>,
     pub master: f32,
+    /// Inserts of the stereo output, before its fader. It has no sends.
+    #[serde(default, skip_serializing_if = "ChannelRouting::is_empty")]
+    pub master_routing: ChannelRouting,
     #[serde(default = "default_tempo")]
     pub tempo: f64,
     #[serde(default)]
@@ -123,6 +126,7 @@ impl Default for Project {
             tracks: vec![],
             buses: vec![],
             master: 1.0,
+            master_routing: ChannelRouting::default(),
             tempo: default_tempo(),
             time_signature: TimeSignature::default(),
             cycle: None,

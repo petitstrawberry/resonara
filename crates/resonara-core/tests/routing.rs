@@ -660,3 +660,44 @@ fn saved_routing_budget_counts_enabled_and_disabled_send_gain_nodes() {
         );
     }
 }
+
+#[test]
+fn inserts_of_the_stereo_output_process_the_whole_mix_before_its_fader() {
+    let mut p = project(vec![[0.2, -0.2]; 8]);
+    p.tracks.push(p.tracks[0].clone());
+    let bus = p.add_bus("Group", BusKind::Group);
+    p.tracks[1].routing.output = Destination::Bus(bus);
+    p.bus_mut(bus)
+        .unwrap()
+        .routing
+        .inserts
+        .push(insert(InsertKind::Gain { gain: 2. }));
+    let text = serde_json::to_string(&p).unwrap();
+    assert!(!text.contains("master_routing"));
+    p.master = 0.5;
+    p.master_routing.inserts = vec![
+        insert(InsertKind::Gain { gain: 0.5 }),
+        insert(InsertKind::Delay { frames: 2 }),
+    ];
+    let restored: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+    assert_eq!(restored.master_routing, p.master_routing);
+    let mut expected = vec![0.; 4];
+    expected.extend([0.15, -0.15].repeat(6));
+    close(&render(&restored, 8), &expected);
+
+    // Its bypass comes after those of the tracks and the buses.
+    let controls = Arc::new(Controls::new(&p));
+    assert_eq!(controls.insert_bypasses.len(), 3);
+    controls.insert_bypasses[1].store(true, Ordering::Relaxed);
+    controls.insert_bypasses[2].store(true, Ordering::Relaxed);
+    let mut engine = Engine::try_new(&p, controls, p.sample_rate, 0).unwrap();
+    let mut out = [0.; 16];
+    engine.render(&mut out, 2);
+    close(&out, &[0.3, -0.3].repeat(8));
+
+    p.master_routing.sends.push(send(bus, 1., false));
+    assert!(p.validate_routing().is_err());
+    p.master_routing.sends.clear();
+    p.master_routing.output = Destination::Bus(bus);
+    assert!(p.validate_routing().is_err());
+}

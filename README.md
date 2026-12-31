@@ -77,7 +77,7 @@ mono/stereoのWAV（PCM 8/16/24/32bit・32bit float）、MP3、FLAC、AIFF、OGG
 
 トラック／Auxごとにインスペクターから出力先、直列insert、sendを編集できます。Logicの流れに合わせ、Busを接続経路、Auxを受け側チャンネルとして表示します。OUTPUT／SENDSで「New Bus → Aux」を選ぶと経路と受け側を同時に作成・接続し、既存の宛先は「Bus N → チャンネル名」で表示します。ミキサーの「+ Aux」から手動作成も可能です。AuxのINPUTには受信Bus番号を表示します。同じAuxをmain output接続でsubgroup、send接続でeffect returnとして使え、両方を同時に受け取れます。既存の縦型フェーダー、Pan、左右メーターは共通です。
 
-- OUTPUTでStereo Outまたは別のBusを選択。INSERTSの空スロットから内蔵DSP、Resonara Gain、Resonara Freeverb、またはインストール済みのCLAP・Audio Unitを選択。スロットには名前・電源・メニューを表示し、名前クリックでエディター、電源でbypass、右クリック／メニューから順序変更と削除を行います。ドラッグでも並べ替えられます。エディターはセッション上のシートです。Delayは100% wetのdevice-rate sample delayです。
+- OUTPUTでStereo Outまたは別のBusを選択。INSERTSの空スロット（Stereo Outにもあります）から内蔵DSP、Resonara Gain、Resonara Freeverb、またはインストール済みのCLAP・Audio Unitを選択。スロットには名前・電源・メニューを表示し、名前クリックでエディター、電源でbypass、右クリック／メニューから順序変更と削除を行います。ドラッグでも並べ替えられます。エディターはセッション上のシートです。Delayは100% wetのdevice-rate sample delayです。
 - SENDSは空スロットをクリックして宛先を選択。各sendを1行にまとめ、宛先・dB値・小さなgainノブ・メニューだけを表示します。Pre/Post Pan、bypass、削除、正確なレベル入力はメニューで設定。send量はdB値を併記し、再生中にatomic更新、ドラッグ1回をUndo1回として扱います。メニューのShow receiverでreturnのインスペクターへ移動します。Preはinsert後・fader前、Post Panはfader/pan後。Auxにもinsert/send/outputを設定できます。
 - Aux削除はインスペクターの名前横「⋯」メニューから行います。Bus削除では依存するmain outputをStereo Outへ戻し、そのBus宛のsendを削除。Undo/Redoで全ルーティングと選択を復元します。フィードバック循環はDelay、disabled sendを含め拒否し、失敗した変更は履歴や再生状態を変えません。
 - ルーティング・insert・send宛先／pre-post切替は制御スレッドでgraphを準備し、再生位置を維持して交換します。リージョンだけの編集は音源snapshotを交換し、CLAP画面とDSPを維持します。通常のgain/pan/muteとsend gainは再生中にatomic更新し、再コンパイルしません。保存・再読込・WAV書出しは同じsession routingを使用し、旧JSONは従来のtrack→masterとして読み込みます。

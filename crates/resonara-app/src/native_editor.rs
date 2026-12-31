@@ -10,6 +10,7 @@ impl Daw {
             RoutingTarget::Bus(id) => {
                 m.project.tracks.len() + m.project.buses.iter().position(|b| b.id == id)?
             }
+            RoutingTarget::Master => m.project.tracks.len() + m.project.buses.len(),
             _ => return None,
         };
         let routing = target.get(&m.project)?;
@@ -18,10 +19,7 @@ impl Daw {
         }
         Some(PluginSlot::Insert(
             m.project
-                .tracks
-                .iter()
-                .map(|t| &t.routing)
-                .chain(m.project.buses.iter().map(|b| &b.routing))
+                .channel_routings()
                 .take(channel)
                 .map(|r| r.inserts.len())
                 .sum::<usize>()

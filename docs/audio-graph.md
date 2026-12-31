@@ -168,6 +168,8 @@ separate latched audio-fault behavior below still stops playback.
 - EOF remains the existing hard boundary at `Project::duration()`. Delay/reverb
   tails beyond it are not rendered or exported. A caller can supply a longer
   timeline for experiments, but automatic tail handling is not implemented
+- `Project::master_routing` holds the inserts of the stereo output. They follow
+  the sum of all channels and precede the master fader and the metronome
 - Plug-in latency is compensated: an input that would arrive early is delayed
   until the latest one, and the way past a bypassed insert is as late as the
   insert. `GraphInfo::latency` is what remains at the output. The delays count
@@ -293,7 +295,7 @@ only as mixer channels.
   audio clip clears bus selection, preventing shortcuts acting on a hidden track
 
 The first native CLAP effect is integrated through a separate bounded host; see
-[CLAP hosting](clap-host.md). Master inserts, bus solo, feedback, recording,
+[CLAP hosting](clap-host.md). Bus solo, feedback, recording,
 automation, effect-tail extension, and click-free live graph replacement remain
 outside this implementation.
 

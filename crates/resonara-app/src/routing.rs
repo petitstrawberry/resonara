@@ -6,18 +6,22 @@ use resonara_core::{ChannelRouting, Destination, Insert, InsertKind, Send};
 pub(super) enum RoutingTarget {
     Track(usize),
     Bus(BusId),
+    /// The stereo output.
+    Master,
 }
 impl RoutingTarget {
     pub(super) fn get(self, project: &Project) -> Option<&ChannelRouting> {
         match self {
             Self::Track(index) => project.tracks.get(index).map(|t| &t.routing),
             Self::Bus(id) => project.bus(id).map(|b| &b.routing),
+            Self::Master => Some(&project.master_routing),
         }
     }
     pub(super) fn get_mut(self, project: &mut Project) -> Option<&mut ChannelRouting> {
         match self {
             Self::Track(index) => project.tracks.get_mut(index).map(|t| &mut t.routing),
             Self::Bus(id) => project.bus_mut(id).map(|b| &mut b.routing),
+            Self::Master => Some(&mut project.master_routing),
         }
     }
 }
@@ -391,6 +395,7 @@ impl Daw {
         let control_index = match target {
             RoutingTarget::Track(track) => m.project.send_control_index(Some(track), None, index),
             RoutingTarget::Bus(bus) => m.project.send_control_index(None, Some(bus), index),
+            RoutingTarget::Master => None,
         };
         if m.mixer_before.is_none() {
             m.mixer_before = Some(Self::snapshot(&m));

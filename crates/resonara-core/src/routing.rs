@@ -68,6 +68,12 @@ pub struct ChannelRouting {
     #[serde(default)]
     pub sends: Vec<Send>,
 }
+impl ChannelRouting {
+    /// Straight to the stereo output.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Bus {
     pub id: BusId,
@@ -109,12 +115,20 @@ impl Project {
         }
         None
     }
-    /// Of the tracks, then of the buses.
+    /// Of the tracks, then of the buses, then of the stereo output.
     pub fn channel_routings(&self) -> impl Iterator<Item = &ChannelRouting> {
         self.tracks
             .iter()
             .map(|track| &track.routing)
             .chain(self.buses.iter().map(|bus| &bus.routing))
+            .chain(std::iter::once(&self.master_routing))
+    }
+    pub fn channel_routings_mut(&mut self) -> impl Iterator<Item = &mut ChannelRouting> {
+        self.tracks
+            .iter_mut()
+            .map(|track| &mut track.routing)
+            .chain(self.buses.iter_mut().map(|bus| &mut bus.routing))
+            .chain(std::iter::once(&mut self.master_routing))
     }
     /// IDs remain stable when buses are renamed, reordered, or saved/loaded.
     pub fn add_bus(&mut self, name: impl Into<String>, kind: BusKind) -> BusId {
@@ -204,12 +218,7 @@ impl Project {
                 return Err("Project CLAP state storage budget exceeded".into());
             }
         }
-        for routing in self
-            .tracks
-            .iter()
-            .map(|track| &track.routing)
-            .chain(self.buses.iter().map(|bus| &bus.routing))
-        {
+        for routing in self.channel_routings() {
             let gate = usize::from(routing.sends.iter().any(|send| send.pre_fader));
             nodes = nodes
                 .checked_add(routing.inserts.len())
@@ -251,6 +260,11 @@ impl Project {
     /// Disabled sends and bypassed inserts remain valid editable parts of the session.
     pub fn validate_routing(&self) -> Result<()> {
         self.validate_routing_budgets()?;
+        if self.master_routing.output != Destination::Master
+            || !self.master_routing.sends.is_empty()
+        {
+            return Err("The stereo output cannot be routed or sent elsewhere".into());
+        }
         let mut ids = BTreeMap::new();
         for (index, bus) in self.buses.iter().enumerate() {
             if ids.insert(bus.id, index).is_some() {
@@ -264,12 +278,7 @@ impl Project {
                 return Err(format!("Invalid mixer value for bus {}", bus.name).into());
             }
         }
-        for routing in self
-            .tracks
-            .iter()
-            .map(|track| &track.routing)
-            .chain(self.buses.iter().map(|bus| &bus.routing))
-        {
+        for routing in self.channel_routings() {
             for insert in &routing.inserts {
                 match insert.kind {
                     InsertKind::Clap { ref plugin } => plugin.validate()?,
@@ -396,14 +405,20 @@ impl Project {
                 processor: Processor::BusFader { bus },
             });
         }
-        graph.output = NodeId(graph.nodes.len() as u64);
+        let mix = NodeId(graph.nodes.len() as u64);
+        graph.output = mix;
         graph.nodes.push(Node {
-            id: graph.output,
+            id: mix,
             processor: Processor::Bus,
         });
         let mut send_offset = 0;
         for (channel, routing) in self.channel_routings().enumerate() {
-            let source = NodeId(channel as u64 * 2);
+            let master = channel == self.tracks.len() + self.buses.len();
+            let source = if master {
+                mix
+            } else {
+                NodeId(channel as u64 * 2)
+            };
             let fader = NodeId(source.0 + 1);
             let mut tap = source;
             for (slot, insert) in routing.inserts.iter().enumerate() {
@@ -429,6 +444,11 @@ impl Project {
                     gain: 1.0,
                 });
                 tap = id;
+            }
+            if master {
+                // The engine applies the master fader to what leaves the graph.
+                graph.output = tap;
+                break;
             }
             // A gated pre-fader tap prevents insert tails escaping a muted strip.
             if routing
@@ -458,7 +478,7 @@ impl Project {
                 gain: 1.0,
             });
             let to = match routing.output {
-                Destination::Master => graph.output,
+                Destination::Master => mix,
                 Destination::Bus(id) => bus_sources[&id],
             };
             graph.routes.push(Route {

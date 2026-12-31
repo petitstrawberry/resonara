@@ -280,6 +280,7 @@ impl Daw {
             match target {
                 RoutingTarget::Track(index) => self.choose(index, None),
                 RoutingTarget::Bus(id) => self.choose_bus(id),
+                RoutingTarget::Master => return,
             }
         } else if selected != target {
             return;
@@ -412,6 +413,18 @@ impl Daw {
             move || menu.insert_picker_menu(target),
         )));
         first.resize_with(inserts.max(first.len()), empty);
+        if target == RoutingTarget::Master {
+            // Nothing follows but the fader; the space keeps the inserts in line.
+            let below = sends as f32 * (STRIP_SLOT + STRIP_GAP) - STRIP_GAP;
+            return AnyView::new(
+                vstack! {
+                    VStack::new(first).spacing(STRIP_GAP),
+                    Spacer::new().frame(STRIP_WIDTH, below.max(0.)),
+                    Spacer::new().frame(STRIP_WIDTH, STRIP_SLOT)
+                }
+                .spacing(STRIP_SECTION),
+            );
+        }
         let mut second: Vec<Box<dyn View>> = vec![];
         for (slot, send) in routing.sends.iter().enumerate() {
             second.push(Box::new(

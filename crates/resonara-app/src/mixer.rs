@@ -180,6 +180,7 @@ impl Daw {
             lit::lit_text("M", muted, SystemColor::Orange, move || match target {
                 RoutingTarget::Track(i) => mute.mix(i, None, None, Some(false)),
                 RoutingTarget::Bus(id) => mute.bus_mix(id, None, None, true),
+                RoutingTarget::Master => {}
             })
             .frame(28., 22.)
             .help("Mute")
@@ -214,6 +215,7 @@ impl Daw {
                         move |value| match target {
                             RoutingTarget::Track(i) => pan.mix(i, None, Some(value), None),
                             RoutingTarget::Bus(id) => pan.bus_mix(id, None, Some(value), false),
+                            RoutingTarget::Master => {}
                         },
                         self.gesture_flag(c.dragging_pan.clone()),
                     )
@@ -235,6 +237,7 @@ impl Daw {
                     move |value| match target {
                         RoutingTarget::Track(i) => gain.mix(i, Some(value), None, None),
                         RoutingTarget::Bus(id) => gain.bus_mix(id, Some(value), None, false),
+                        RoutingTarget::Master => {}
                     },
                     self.gesture_flag(c.dragging_gain.clone()),
                 )
@@ -346,13 +349,21 @@ impl Daw {
         )
     }
 
-    fn master_strip(&self, height: f32) -> AnyView {
+    fn master_strip(&self, slots: (usize, usize), height: f32) -> AnyView {
         let master = self.clone();
-        let gain = self.model.borrow().project.master;
+        let m = self.model.borrow();
+        let gain = m.project.master;
         Self::strip_card(
             vstack! {
                 Spacer::new(),
+                self.strip_rack(&m.project, RoutingTarget::Master, "Stereo Out", slots.0, slots.1),
                 vstack! {
+                    // In place of the pan knob, so that the inserts are in line.
+                    vstack! {
+                        Spacer::new().frame(KNOB, KNOB),
+                        theme::digits(" ", 10.)
+                    }
+                    .spacing(1.),
                     theme::digits(theme::db(gain), 11.).frame_height(14.),
                     PeakReadout {
                         text: self.master_meter.clone(),
@@ -425,7 +436,7 @@ impl Daw {
         for index in 0..buses {
             strips.push(Box::new(self.aux_strip(index, slots, height)));
         }
-        strips.push(Box::new(self.master_strip(height)));
+        strips.push(Box::new(self.master_strip(slots, height)));
         Self::strips_in(strips, height, room)
     }
 
@@ -453,6 +464,9 @@ impl Daw {
             slots.0 = slots.0.max(routing.inserts.len() + 1);
             slots.1 = slots.1.max(routing.sends.len() + 1);
         }
+        if next.is_none() {
+            slots.0 = slots.0.max(m.project.master_routing.inserts.len() + 1);
+        }
         (next, slots)
     }
     /// The height at which the strips of the inspector show everything.
@@ -471,6 +485,7 @@ impl Daw {
                     drop(m);
                     return place.map(|index| self.aux_strip(index, slots, height));
                 }
+                RoutingTarget::Master => return Some(self.master_strip(slots, height)),
             };
             index.map(|index| self.track_strip(index, slots, height))
         };
@@ -480,7 +495,7 @@ impl Daw {
         }
         strips.push(Box::new(
             next.and_then(strip)
-                .unwrap_or_else(|| self.master_strip(height)),
+                .unwrap_or_else(|| self.master_strip(slots, height)),
         ));
         Self::strips_in(strips, height, room)
     }

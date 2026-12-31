@@ -15,7 +15,7 @@ use std::{
 /// A plug-in of the prepared project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PluginSlot {
-    /// Flattened track-then-bus insert index.
+    /// Index among all inserts, in the order of `Project::channel_routings`.
     Insert(usize),
     /// The instrument of a track.
     Instrument(usize),
@@ -40,10 +40,7 @@ impl PluginSlot {
     pub fn get_mut(self, project: &mut Project) -> Option<&mut crate::ClapInsert> {
         match self {
             Self::Insert(slot) => match &mut project
-                .tracks
-                .iter_mut()
-                .map(|track| &mut track.routing)
-                .chain(project.buses.iter_mut().map(|bus| &mut bus.routing))
+                .channel_routings_mut()
                 .flat_map(|routing| &mut routing.inserts)
                 .nth(slot)?
                 .kind
@@ -495,6 +492,7 @@ fn same_structure(a: &Project, b: &Project) -> bool {
                 && a.instrument.as_ref().map(|i| &i.plugin)
                     == b.instrument.as_ref().map(|i| &i.plugin)
         })
+        && same_routing(&a.master_routing, &b.master_routing)
         && a.buses
             .iter()
             .zip(&b.buses)

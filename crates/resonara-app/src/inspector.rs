@@ -31,6 +31,7 @@ impl Daw {
                 RoutingTarget::Bus(id) => {
                     m.project.bus_mut(id).ok_or("Aux no longer exists")?.name = value.into()
                 }
+                RoutingTarget::Master => return Err("The stereo output has no other name".into()),
             }
             Ok(())
         });
@@ -140,6 +141,7 @@ impl Daw {
         let selected = match target {
             RoutingTarget::Track(i) => m.project.tracks.get(i).map(|t| t.name.clone()),
             RoutingTarget::Bus(id) => m.project.bus(id).map(|b| b.name.clone()),
+            RoutingTarget::Master => None,
         };
         let height = self.workspace_height();
         let title = row! {
@@ -159,7 +161,7 @@ impl Daw {
                 .frame_width(f32::INFINITY)
                 .accessibility_label("Name of the channel");
             let name_row: AnyView = match target {
-                RoutingTarget::Track(_) => AnyView::new(field),
+                RoutingTarget::Track(_) | RoutingTarget::Master => AnyView::new(field),
                 RoutingTarget::Bus(id) => {
                     AnyView::new(row! { field, self.aux_options(id) }.spacing(4.))
                 }
@@ -167,6 +169,7 @@ impl Daw {
             let kind = match target {
                 RoutingTarget::Track(_) => "Audio track".to_owned(),
                 RoutingTarget::Bus(id) => format!("Aux · input bus {}", id.0),
+                RoutingTarget::Master => "Stereo output".to_owned(),
             };
             let mut rows: Vec<Box<dyn View>> = vec![
                 Box::new(name_row),
@@ -176,6 +179,7 @@ impl Daw {
             rows.extend(match target {
                 RoutingTarget::Track(i) => self.region_details(&m, i),
                 RoutingTarget::Bus(id) => Self::aux_inputs(&m, id),
+                RoutingTarget::Master => vec![],
             });
             let available = (height - TITLE - theme::GAP).max(1.);
             let last = (available - STRIPS_MIN).max(0.);

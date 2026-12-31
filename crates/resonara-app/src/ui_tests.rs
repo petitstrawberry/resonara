@@ -884,6 +884,30 @@ fn the_inspector_shows_the_output_or_the_send_that_was_clicked() {
 }
 
 #[test]
+fn the_stereo_output_takes_inserts_but_no_sends() {
+    let s = Daw::new(project());
+    // Beside the selected track, whose output it is.
+    s.choose(0, None);
+    let mut ui = Screen::new(&s, WIDE);
+    assert!(ui.all("Add a send to Stereo Out").is_empty());
+    let free = center(&ui.first("Add an insert to Stereo Out"));
+    ui.click_at(free);
+    ui.click("Low-pass");
+    if s.dialog.get() != Dialog::None {
+        ui.key(KeyCode::Escape);
+    }
+    let inserts = |s: &Daw| s.model.borrow().project.master_routing.inserts.clone();
+    assert_eq!(inserts(&s).len(), 1);
+    let power = center(&ui.first("Enable insert 1 of Stereo Out"));
+    ui.click_at(power);
+    assert!(inserts(&s)[0].bypass);
+    s.undo(false);
+    assert!(!inserts(&s)[0].bypass);
+    s.undo(false);
+    assert!(inserts(&s).is_empty());
+}
+
+#[test]
 fn an_insert_value_sheet_is_cancelled_or_submitted() {
     let s = Daw::new(project());
     let target = RoutingTarget::Track(0);
