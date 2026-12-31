@@ -13,8 +13,9 @@ The bundle installs `/bin/resonara` and builds/audits the native Gain and
 Freeverb CLAP plugins, including Freeverb's embedded GUI, into `/usr/lib/clap`
 with their license notices. Both plugin audits must succeed before either
 plugin is installed. The plugin script has no cached `output` field, so source
-changes are checked on every image build. A Scarlet Rust toolchain with rust-src
-and readelf/llvm-readelf is required, as in the Scarlet development shell.
+changes are checked on every image build. A Scarlet Rust toolchain with the
+Scarlet targets' `std`, rust-src (Gain rebuilds `core` for its freestanding
+object) and readelf/llvm-readelf is required, as in the Scarlet development shell.
 
 For a local checkout, a project can instead include this bundle by a relative
 `path` in `scarlet.local.toml`. Do not include both the old executable-only

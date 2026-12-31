@@ -1,4 +1,5 @@
 fn main() {
+    check_package_version();
     println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_OS");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("scarlet") {
         bundle_freeverb();
@@ -20,6 +21,27 @@ fn main() {
         println!("cargo:rustc-link-arg-bin=resonara={argument}");
         println!("cargo:rustc-link-arg-examples={argument}");
     }
+}
+
+/// Appcoat packages carry the version of the repository's appcoat.toml.
+fn check_package_version() {
+    let path = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
+        .join("../../appcoat.toml");
+    println!("cargo:rerun-if-changed={}", path.display());
+    let definition = std::fs::read_to_string(&path).expect("read appcoat.toml");
+    let version = definition
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != "[app]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .find_map(|line| line.strip_prefix("version = "))
+        .expect("appcoat.toml [app] version");
+    assert_eq!(
+        version,
+        format!("\"{}\"", std::env::var("CARGO_PKG_VERSION").unwrap()),
+        "appcoat.toml and crates/resonara-app/Cargo.toml versions must match"
+    );
 }
 
 fn bundle_freeverb() {

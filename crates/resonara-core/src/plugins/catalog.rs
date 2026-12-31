@@ -32,10 +32,8 @@ fn roots() -> Vec<PathBuf> {
     if let Some(paths) = std::env::var_os("CLAP_PATH") {
         roots.extend(std::env::split_paths(&paths).filter(|p| p.is_absolute()));
     }
-    if let Ok(executable) = std::env::current_exe()
-        && let Some(directory) = executable.parent()
-    {
-        roots.push(directory.join("plugins"));
+    if let Ok(executable) = std::env::current_exe() {
+        roots.extend(executable_roots(&executable));
     }
     #[cfg(target_os = "macos")]
     {
@@ -48,6 +46,47 @@ fn roots() -> Vec<PathBuf> {
     {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         roots.extend(unix_roots(home.as_deref()));
+    }
+    roots
+}
+
+/// The Appcoat package identity, `app.id` in the repository's appcoat.toml.
+const PACKAGE_ID: &str = "org.scarlet-os.resonara";
+
+/// The application's own plug-in folders for an executable, as started and
+/// with symlinks resolved, so a link to a packaged executable (such as Nix's
+/// `bin/resonara`) still reaches the package's plug-ins.
+pub(super) fn executable_roots(executable: &Path) -> Vec<PathBuf> {
+    let mut executables = vec![executable.to_path_buf()];
+    if let Ok(resolved) = executable.canonicalize()
+        && resolved != executable
+    {
+        executables.push(resolved);
+    }
+    executables
+        .iter()
+        .filter_map(|executable| executable.parent())
+        .flat_map(sidecar_roots)
+        .collect()
+}
+
+/// The application's own plug-in folders, relative to its executable's folder:
+/// `plugins/` beside a build-tree executable, then the `plugins` resource of an
+/// Appcoat package (`Contents/Resources` in a macOS bundle,
+/// `share/appcoat/<id>/resources` in a Linux prefix).
+pub(super) fn sidecar_roots(executable_directory: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![executable_directory.join("plugins")];
+    if let Some(prefix) = executable_directory.parent() {
+        if cfg!(target_os = "macos") {
+            roots.push(prefix.join("Resources/plugins"));
+        } else if cfg!(target_os = "linux") {
+            roots.push(
+                prefix
+                    .join("share/appcoat")
+                    .join(PACKAGE_ID)
+                    .join("resources/plugins"),
+            );
+        }
     }
     roots
 }
@@ -255,6 +294,65 @@ mod tests {
         );
         assert_eq!(unix_roots(Some(Path::new("relative"))), unix_roots(None));
     }
+    #[test]
+    fn sidecar_search_covers_build_tree_and_appcoat_package_layouts() {
+        let macos = Path::new("/Applications/Resonara.app/Contents/MacOS");
+        let linux = Path::new("/opt/resonara/bin");
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                sidecar_roots(macos),
+                [
+                    "/Applications/Resonara.app/Contents/MacOS/plugins",
+                    "/Applications/Resonara.app/Contents/Resources/plugins",
+                ]
+                .map(PathBuf::from)
+            );
+        } else if cfg!(target_os = "linux") {
+            assert_eq!(
+                sidecar_roots(linux),
+                [
+                    "/opt/resonara/bin/plugins",
+                    "/opt/resonara/share/appcoat/org.scarlet-os.resonara/resources/plugins",
+                ]
+                .map(PathBuf::from)
+            );
+        } else {
+            assert_eq!(sidecar_roots(linux), [linux.join("plugins")]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_executable_also_searches_the_linked_package() {
+        let guard = Temp::new("link");
+        let temp = guard.0.canonicalize().unwrap();
+        let package = temp.join("package/bin");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("resonara"), b"").unwrap();
+        std::fs::create_dir(temp.join("links")).unwrap();
+        let link = temp.join("links/resonara");
+        std::os::unix::fs::symlink(package.join("resonara"), &link).unwrap();
+        let roots = executable_roots(&link);
+        assert_eq!(roots[0], temp.join("links/plugins"));
+        assert!(roots.contains(&package.join("plugins")));
+        assert_eq!(
+            executable_roots(&package.join("resonara")),
+            sidecar_roots(&package)
+        );
+    }
+
+    #[test]
+    fn package_identity_matches_appcoat_definition() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../appcoat.toml");
+        let definition = std::fs::read_to_string(path).unwrap();
+        let id = definition
+            .lines()
+            .skip_while(|line| line.trim() != "[app]")
+            .find_map(|line| line.trim().strip_prefix("id = "))
+            .expect("appcoat.toml app.id");
+        assert_eq!(id, format!("\"{PACKAGE_ID}\""));
+    }
+
     struct Temp(PathBuf);
     impl Temp {
         fn new(name: &str) -> Self {

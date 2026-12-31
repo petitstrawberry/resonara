@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and audit the freestanding Resonara Freeverb CLAP plugin."""
+"""Build and audit the Resonara Freeverb CLAP plugin."""
 import argparse
 import hashlib
 import json
@@ -37,29 +37,47 @@ def validate_native_dynamic_flags(data):
 
 
 def audit(path, machine):
+    """Admit only what scarlet-ld loads on dlopen of a native DSO.
+
+    The Scarlet build links Scarlet's std statically into the plugin. That std
+    keeps thread-locals in the runtime's native TLS slots, not ELF TLS, so the
+    image still has no PT_TLS (rejected for loaded DSOs), no DT_NEEDED and no
+    imports. Its one constructor (outline-atomics setup) is a DT_INIT_ARRAY
+    entry, which the loader runs before dlopen returns; DT_PREINIT_ARRAY is
+    rejected by the loader and is not admitted here either.
+    """
     data = path.read_bytes()
     if len(data) < 64 or data[:7] != b"\x7fELF\x02\x01\x01" or struct.unpack_from("<HH", data, 16) != (3, machine):
         raise RuntimeError("expected a little-endian ELF64 ET_DYN for the selected architecture")
-    if machine in (183, 243):
+    native = machine in (183, 243)
+    if native:
         if data[7] != 83:
-            raise RuntimeError("expected native Scarlet ELF OSABI")
+            raise RuntimeError("expected native Scarlet ELF OSABI (the Scarlet compiler marks its output)")
         validate_native_dynamic_flags(data)
     readelf = shutil.which("readelf") or shutil.which("llvm-readelf") or "readelf"
     dynamic = subprocess.check_output([readelf, "-Wd", str(path)], text=True)
     symbols = subprocess.check_output([readelf, "-W", "--dyn-syms", str(path)], text=True)
     program = subprocess.check_output([readelf, "-Wl", str(path)], text=True)
     relocations = subprocess.check_output([readelf, "-Wr", str(path)], text=True)
-    forbidden = ("NEEDED", "RPATH", "RUNPATH", "VERNEED", "VERSYM", "VERDEF", "TEXTREL")
+    forbidden = ("NEEDED", "RPATH", "RUNPATH", "VERNEED", "VERSYM", "VERDEF", "TEXTREL",
+                 "SYMBOLIC", "PREINIT_ARRAY", "RELR", "RELRSZ", "RELRENT")
     if any(f"({tag})" in dynamic for tag in forbidden):
         raise RuntimeError("unsupported dynamic tag:\n" + dynamic)
-    if re.search(r"\bTLS\b", program) or re.search(r"\b(?:TLS|IFUNC)\b", symbols):
-        raise RuntimeError("TLS/IFUNC are forbidden")
+    if re.search(r"\b(?:TLS|INTERP)\b", program) or re.search(r"\b(?:TLS|IFUNC)\b", symbols):
+        raise RuntimeError("TLS/IFUNC/interpreter are forbidden in a CLAP DSO")
+    exported = set()
     for line in symbols.splitlines():
         fields = line.split()
         if len(fields) >= 8 and fields[6] == "UND":
             raise RuntimeError("undefined import: " + line)
+        if len(fields) >= 8 and fields[4] in ("GLOBAL", "WEAK") and fields[5] == "DEFAULT":
+            exported.add(fields[7])
     if not re.search(r"\bOBJECT\b.*\bclap_entry$", symbols, re.M):
         raise RuntimeError("clap_entry is not an exported data symbol")
+    if native and exported != {"clap_entry"}:
+        # dlopen is RTLD_GLOBAL; anything else exported, such as the embedded
+        # std's startup entry points, would join the process-wide scope.
+        raise RuntimeError("only clap_entry may be exported, got " + str(sorted(exported)))
     # No imports, so every dynamic relocation must be a local absolute/relative one.
     allowed = {
         62: {"R_X86_64_RELATIVE", "R_X86_64_64", "R_X86_64_GLOB_DAT"},
@@ -69,8 +87,10 @@ def audit(path, machine):
     kinds = set(re.findall(r"\bR_[A-Z0-9_]+\b", relocations))
     if not kinds.issubset(allowed):
         raise RuntimeError("unsupported relocations: " + str(sorted(kinds - allowed)))
+    constructors = [tag for tag in ("INIT", "INIT_ARRAY") if f"({tag})" in dynamic]
     return {"machine": machine, "undefined_imports": [], "needed_libraries": [],
-            "tls": False, "relocation_types": sorted(kinds), "size_bytes": len(data),
+            "tls": False, "exports": sorted(exported), "constructors": constructors,
+            "relocation_types": sorted(kinds), "size_bytes": len(data),
             "sha256": hashlib.sha256(data).hexdigest()}
 
 
@@ -157,33 +177,16 @@ def main():
     else:
         machine = 183 if args.arch == "aarch64" else 243
         original = "aarch64-unknown-scarlet" if args.arch == "aarch64" else "riscv64gc-unknown-scarlet"
-        sysroot = Path(subprocess.check_output([rustc, "--print", "sysroot"], text=True).strip())
-        if not (sysroot / "lib/rustlib/src/rust/library/core/Cargo.toml").is_file():
-            parser.error("Scarlet compiler requires real rust-src for isolated -Zbuild-std")
-        spec = json.loads(subprocess.check_output([rustc, "--print", "target-spec-json", "-Zunstable-options", "--target", original], text=True))
-        # Preserve native ABI/ISA; never alter the installed target or sysroot.
-        spec.update({"dynamic-linking": True, "relocation-model": "pic", "dll-prefix": "lib", "dll-suffix": ".so"})
-        spec.setdefault("pre-link-args", {}).setdefault("gnu-lld", []).extend([
-            "-z", "max-page-size=4096", "-z", "now", "-z", "defs", "-Bsymbolic-functions",
-            "--hash-style=both", "-soname", f"{plugin_name}.clap",
-        ])
-        exports = output / "exports.map"
-        exports.write_text("{ global: clap_entry; local: *; };\n")
-        spec["pre-link-args"]["gnu-lld"].extend(["--version-script=" + str(exports)])
-        spec.setdefault("metadata", {}).update(description=f"Isolated Scarlet {args.arch} CLAP cdylib", std=False)
-        target = output / f"scarlet-clap-{args.arch}.json"
-        target.write_text(json.dumps(spec, indent=2) + "\n")
-        command += ["--target", str(target), "-Zbuild-std=core,alloc,compiler_builtins"]
-        artifact = output / "cargo" / target.stem / f"release/lib{crate_name}.so"
+        # The installed target and its std link the cdylib; build.rs adds the
+        # loader's link policy (eager binding, clap_entry-only exports).
+        command += ["--target", original]
+        artifact = output / "cargo" / original / f"release/lib{crate_name}.so"
         destination = output / f"staging/usr/lib/clap/{plugin_name}.clap"
     if args.offline:
         command.append("--offline")
     subprocess.run(command, env=env, check=True)
-    data = bytearray(artifact.read_bytes())
-    if args.arch != "linux":
-        data[7] = 83  # ELFOSABI_SCARLET, as in tools/loader-smoke/build-rust-dso.py.
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_bytes(data)
+    shutil.copyfile(artifact, destination)
     report = audit(destination, machine)
     notices = []
     license_files = [ROOT / "LICENSE", *sorted((ROOT / "vendor").rglob("LICENSE*"))]

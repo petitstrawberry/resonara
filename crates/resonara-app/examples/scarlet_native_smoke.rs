@@ -158,8 +158,10 @@ impl Application for PickerSmoke {
             options.default_name = Some("picker-saved.wav".into());
         }
         self.handle = Some(options.show(context.window_id));
+        // Check for the result and the timeout once per runner cycle.
+        scarlet_ui::every(Duration::from_millis(100), scarlet_ui::wake_application).detach();
     }
-    fn on_idle(&mut self) {
+    fn on_window_sync(&mut self, _: &WindowContext, _: &mut dyn scarlet_ui::PlatformWindow) {
         if let Some(result) = self.handle.as_ref().and_then(FileDialogHandle::take_result) {
             match result {
                 Ok(FileDialogOutcome::Selected(paths)) if paths.len() == 1 => {

@@ -207,8 +207,7 @@ impl Daw {
         let target = match self.region_editor.normalize.get().trim().parse::<f32>() {
             Ok(value) if value.is_finite() && (-60.0..=0.0).contains(&value) => value,
             _ => {
-                self.status
-                    .set("Normalization target must be between -60 and 0 dBFS".into());
+                self.fail("Normalization target must be between -60 and 0 dBFS");
                 return;
             }
         };
@@ -250,8 +249,7 @@ impl Daw {
                 let _ = tx.send(output);
             });
         if let Err(error) = worker {
-            self.status
-                .set(format!("Could not start region processing: {error}"));
+            self.fail(format!("Could not start region processing: {error}"));
             return;
         }
         *self.region_job.borrow_mut() = Some(RegionJob {
@@ -307,8 +305,7 @@ impl Daw {
         };
         let job = self.region_job.borrow_mut().take().unwrap();
         if !job.matches(&self.model.borrow()) {
-            self.status
-                .set("Region result discarded because the project changed".into());
+            self.fail("Region result discarded because the project changed");
             self.changed();
             return;
         }
@@ -332,8 +329,7 @@ impl Daw {
                     _ => false,
                 };
                 if !valid {
-                    self.status
-                        .set("Region processor returned invalid audio or gain".into());
+                    self.fail("Region processor returned invalid audio or gain");
                     self.changed();
                     return;
                 }
@@ -380,7 +376,7 @@ impl Daw {
                 }
             }
             Err(error) => {
-                self.status.set(format!(
+                self.fail(format!(
                     "Could not {}: {error}",
                     job.operation.label().to_lowercase()
                 ));

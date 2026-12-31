@@ -1,41 +1,18 @@
 //! Embedded SWS content driven by CLAP host timers; no window/event loop ownership.
-use crate::{FreeverbEditor, LiveParameters, WIDTH};
-use alloc::rc::Rc;
+use crate::embedded::Embedded;
 use scarlet_clap_gui::{Input, ParentV1};
-use scarlet_ui::{
-    event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent},
-    pipeline::RenderingPipeline,
-    platform::WindowDecoration,
-    prelude::*,
-};
-pub const HEIGHT: u32 = 510;
+use scarlet_ui::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent};
 pub struct SwsEditor {
-    pipeline: RenderingPipeline,
-    editor: FreeverbEditor,
+    content: Embedded,
     parent: Option<ParentV1>,
     visible: bool,
-    parameters: LiveParameters,
-    change: Rc<dyn Fn([f64; 5])>,
 }
 impl SwsEditor {
     pub fn new(values: [f64; 5], change: impl Fn([f64; 5]) + 'static) -> Option<Self> {
-        let editor = FreeverbEditor::new(values).ok()?.live();
-        let mut pipeline = RenderingPipeline::new();
-        pipeline.set_root(
-            Window::new("Freeverb", editor.clone())
-                .decoration(WindowDecoration::NONE)
-                .size(Size::new(WIDTH, HEIGHT as f32))
-                .background_color(crate::ui::BG)
-                .create_element(),
-        );
-        pipeline.layout_initial();
         Some(Self {
-            pipeline,
-            editor,
+            content: Embedded::new(values, change)?,
             parent: None,
             visible: false,
-            parameters: LiveParameters::new(values),
-            change: Rc::new(change),
         })
     }
     pub unsafe fn set_parent(&mut self, parent: *mut core::ffi::c_void) -> bool {
@@ -51,19 +28,17 @@ impl SwsEditor {
     pub fn show(&mut self, visible: bool) {
         self.visible = visible;
         if visible {
-            self.pipeline.request_redraw();
+            self.content.pipeline.request_redraw();
         }
     }
     pub fn sync(&mut self, values: [f64; 5]) {
-        if self.parameters.observe(values) {
-            self.editor.set_values(values);
-        }
+        self.content.sync(values);
         let Some(p) = self.parent.filter(|_| self.visible) else {
             return;
         };
         let scale = unsafe { (p.scale_milli)(p.context) };
-        if scale != self.pipeline.scale_milli() {
-            self.pipeline.set_scale_milli(scale);
+        if scale != self.content.pipeline.scale_milli() {
+            self.content.pipeline.set_scale_milli(scale);
         }
         for _ in 0..64 {
             let mut input = Input::default();
@@ -71,16 +46,11 @@ impl SwsEditor {
                 break;
             }
             if let Some(e) = event(input) {
-                self.pipeline.handle_event(&e);
+                self.content.event(&e);
             }
         }
-        if let Ok(v) = self.editor.values() {
-            if let Some(values) = self.parameters.changes(v) {
-                (self.change)(values);
-            }
-        }
-        if self.pipeline.has_dirty() {
-            if let Some(buffer) = self.pipeline.render() {
+        if self.content.pipeline.has_dirty() {
+            if let Some(buffer) = self.content.pipeline.render() {
                 let _ = unsafe {
                     (p.present)(
                         p.context,
@@ -92,11 +62,6 @@ impl SwsEditor {
                 };
             }
         }
-    }
-}
-impl Drop for SwsEditor {
-    fn drop(&mut self) {
-        self.pipeline.teardown();
     }
 }
 fn event(i: Input) -> Option<Event> {
@@ -125,17 +90,20 @@ fn event(i: Input) -> Option<Event> {
     Some(match i.kind {
         1 => Event::Mouse(MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x: i.x,
-            y: i.y,
+            x: i.x as f32,
+            y: i.y as f32,
             click_count: i.click_count.clamp(1, 255) as u8,
         }),
         2 => Event::Mouse(MouseEvent::ButtonReleased {
             button: MouseButton::Left,
-            x: i.x,
-            y: i.y,
+            x: i.x as f32,
+            y: i.y as f32,
             click_count: i.click_count.clamp(1, 255) as u8,
         }),
-        3 => Event::Mouse(MouseEvent::Moved { x: i.x, y: i.y }),
+        3 => Event::Mouse(MouseEvent::Moved {
+            x: i.x as f32,
+            y: i.y as f32,
+        }),
         4 => Event::Keyboard(KeyEvent::Pressed {
             keycode: key,
             modifiers: m,
@@ -149,8 +117,8 @@ fn event(i: Input) -> Option<Event> {
         }),
         7 => Event::Mouse(MouseEvent::ButtonCancelled {
             button: MouseButton::Left,
-            x: i.x,
-            y: i.y,
+            x: i.x as f32,
+            y: i.y as f32,
         }),
         _ => return None,
     })

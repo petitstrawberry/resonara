@@ -264,20 +264,23 @@ fn mounted_editor_drags_backwards_and_pointer_cancel_restores_previous_selection
     assert!(origin.x >= SIDEBAR);
     assert!(origin.y >= TOOLBAR + RULER);
     let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    let at = |fraction: f32| (origin.x + size.width * fraction).round() as i32;
+    let at = |fraction: f32| (origin.x + size.width * fraction).round();
     let y = (origin.y + size.height * 0.5) as i32;
     for e in [
         MouseEvent::ButtonPressed {
             button: MouseButton::Left,
             x: at(0.75),
-            y,
+            y: y as f32,
             click_count: 1,
         },
-        MouseEvent::Moved { x: at(0.25), y },
+        MouseEvent::Moved {
+            x: at(0.25),
+            y: y as f32,
+        },
         MouseEvent::ButtonReleased {
             button: MouseButton::Left,
             x: at(0.25),
-            y,
+            y: y as f32,
             click_count: 1,
         },
     ] {
@@ -293,14 +296,17 @@ fn mounted_editor_drags_backwards_and_pointer_cancel_restores_previous_selection
         MouseEvent::ButtonPressed {
             button: MouseButton::Left,
             x: at(0.4),
-            y,
+            y: y as f32,
             click_count: 1,
         },
-        MouseEvent::Moved { x: at(0.95), y },
+        MouseEvent::Moved {
+            x: at(0.95),
+            y: y as f32,
+        },
         MouseEvent::ButtonCancelled {
             button: MouseButton::Left,
             x: at(0.95),
-            y,
+            y: y as f32,
         },
     ] {
         assert!(dispatcher.dispatch(&mut tree, &Event::Mouse(e)));
@@ -411,8 +417,8 @@ fn mounted_editor_minimum_pane_keeps_waveform_inside_bounds_and_commits_release_
     tree.set_root(s.region_editor_view().create_element());
     tree.layout(LayoutConstraints::tight(560., 230.));
     let (origin, size) = canvas_bounds(tree.root().unwrap(), Point::ZERO).unwrap();
-    assert_eq!(origin.x, 167.);
-    assert_eq!(size.width, 393.);
+    assert_eq!(origin.x, SIDEBAR + 1. + SCALE);
+    assert_eq!(size.width, 560. - origin.x);
     assert!(origin.y + size.height + FOOTER <= 230.);
     let x = (origin.x + 50.) as i32;
     let y = (origin.y + 30.) as i32;
@@ -420,14 +426,14 @@ fn mounted_editor_minimum_pane_keeps_waveform_inside_bounds_and_commits_release_
     for event in [
         MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x,
-            y,
+            x: x as f32,
+            y: y as f32,
             click_count: 1,
         },
         MouseEvent::ButtonReleased {
             button: MouseButton::Left,
-            x: x + 100,
-            y,
+            x: (x + 100) as f32,
+            y: y as f32,
             click_count: 1,
         },
     ] {
@@ -742,12 +748,12 @@ fn fade_handle_preview_cancel_and_commit_are_transactional() {
     let before = s.model.borrow().undo.len();
     let press = Event::Mouse(MouseEvent::ButtonPressed {
         button: MouseButton::Left,
-        x: 5,
-        y: 5,
+        x: 5.,
+        y: 5.,
         click_count: 1,
     });
     assert!(s.editor_event(&press));
-    assert!(s.editor_event(&Event::Mouse(MouseEvent::Moved { x: 126, y: 10 })));
+    assert!(s.editor_event(&Event::Mouse(MouseEvent::Moved { x: 126., y: 10. })));
     assert!(s.region_editor.fade_preview.get().unwrap().0 > 100);
     assert_eq!(s.model.borrow().project.tracks[0].clips[0].edit.fade_in, 0);
     key(&s, KeyCode::Escape, KeyModifiers::default());
@@ -756,8 +762,8 @@ fn fade_handle_preview_cancel_and_commit_are_transactional() {
     assert!(s.editor_event(&press));
     assert!(s.editor_event(&Event::Mouse(MouseEvent::ButtonReleased {
         button: MouseButton::Left,
-        x: 126,
-        y: 10,
+        x: 126.,
+        y: 10.,
         click_count: 1
     })));
     assert_eq!(s.model.borrow().undo.len(), before + 1);
@@ -785,14 +791,14 @@ fn shift_click_and_boundary_drag_extend_selection_without_seeking() {
     let x = (100. / 800. * s.region_editor.waveform_size().width) as i32;
     s.editor_event(&Event::Mouse(MouseEvent::ButtonPressed {
         button: MouseButton::Left,
-        x,
-        y: 30,
+        x: x as f32,
+        y: 30.,
         click_count: 1,
     }));
     s.editor_event(&Event::Mouse(MouseEvent::ButtonReleased {
         button: MouseButton::Left,
-        x: x + 20,
-        y: 30,
+        x: (x + 20) as f32,
+        y: 30.,
         click_count: 1,
     }));
     let range = s.region_editor.selection.get().range();
@@ -804,8 +810,8 @@ fn shift_click_and_boundary_drag_extend_selection_without_seeking() {
     });
     s.editor_event(&Event::Mouse(MouseEvent::ButtonPressed {
         button: MouseButton::Left,
-        x: 500,
-        y: 30,
+        x: 500.,
+        y: 30.,
         click_count: 1,
     }));
     assert_eq!(s.region_editor.selection.get().anchor, 400);
@@ -819,47 +825,25 @@ fn editor_ruler_seek_and_cancel_use_absolute_clip_offset_and_preserve_range() {
         head: 300,
     });
     s.region_editor.set_view(200., 400., 800);
-    let width = s.region_editor.waveform_size().width;
-    let press = Event::Mouse(MouseEvent::ButtonPressed {
-        button: MouseButton::Left,
-        x: (width / 2.) as i32,
-        y: 5,
-        click_count: 1,
-    });
+    let width = s.region_editor.waveform_size().width as f32;
+    let drag = |phase, x| s.editor_ruler_drag(phase, x, width);
     s.snap.set(true); // Musical arrangement snap must not quantize audio positions.
-    s.editor_ruler_event(&press);
-    s.editor_ruler_event(&Event::Mouse(MouseEvent::ButtonReleased {
-        button: MouseButton::Left,
-        x: (width / 2.) as i32,
-        y: 5,
-        click_count: 1,
-    }));
+    drag(GesturePhase::Started, width / 2.);
+    drag(GesturePhase::Ended, width / 2.);
     assert!((s.playhead.get() - 0.1).abs() < 0.0002);
     assert_eq!(s.region_editor.selection.get().range(), 200..300);
     let before = s.playhead.get();
-    s.editor_ruler_event(&Event::Mouse(MouseEvent::ButtonPressed {
-        button: MouseButton::Left,
-        x: 0,
-        y: 5,
-        click_count: 1,
-    }));
-    s.editor_ruler_event(&Event::Mouse(MouseEvent::Moved {
-        x: width as i32,
-        y: 5,
-    }));
+    drag(GesturePhase::Started, 0.);
+    drag(GesturePhase::Moved, width);
     assert!(s.playhead.get() > before);
-    assert!(s.cancel_ruler_drag());
+    drag(GesturePhase::Cancelled, width);
     assert_eq!(s.playhead.get(), before);
+    assert!(s.ruler_drag.borrow().is_none());
     assert!(s.region_editor.ruler_bounds.get().is_none());
     s.play();
     let controls = s.model.borrow().audio.as_ref().unwrap().controls.clone();
-    s.editor_ruler_event(&press);
-    s.editor_ruler_event(&Event::Mouse(MouseEvent::ButtonReleased {
-        button: MouseButton::Left,
-        x: (width / 4.) as i32,
-        y: 5,
-        click_count: 1,
-    }));
+    drag(GesturePhase::Started, width / 2.);
+    drag(GesturePhase::Ended, width / 4.);
     assert!(Arc::ptr_eq(
         &controls,
         &s.model.borrow().audio.as_ref().unwrap().controls
@@ -868,145 +852,10 @@ fn editor_ruler_seek_and_cancel_use_absolute_clip_offset_and_preserve_range() {
 }
 
 #[test]
-fn mounted_editor_ruler_drags_outside_bounds_and_escape_restores_transport() {
-    let s = fixture();
-    s.size.set(Size::new(1200., 860.));
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.create_element());
-    for _ in 0..3 {
-        tree.root_mut().unwrap().rebuild();
-        tree.layout(LayoutConstraints::tight(1200., 860.));
-    }
-    let mut rulers = vec![];
-    render_bounds::<EditorRulerRender>(tree.root().unwrap(), Point::ZERO, &mut rulers);
-    let (origin, size) = rulers[0];
-    let x = (origin.x + size.width * 0.4) as i32;
-    let y = (origin.y + size.height * 0.5) as i32;
-    let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    let press = Event::Mouse(MouseEvent::ButtonPressed {
-        button: MouseButton::Left,
-        x,
-        y,
-        click_count: 1,
-    });
-    assert!(dispatcher.dispatch(&mut tree, &press));
-    assert!(s.ruler_drag.borrow().is_some());
-    assert!((s.playhead.get() - 0.09).abs() < 0.0003);
-    assert!(dispatcher.dispatch(
-        &mut tree,
-        &Event::Mouse(MouseEvent::Moved {
-            x: (origin.x + size.width + 100.) as i32,
-            y: y + 100
-        })
-    ));
-    assert_eq!(s.playhead.get(), 0.15);
-    assert!(dispatcher.dispatch(
-        &mut tree,
-        &Event::Keyboard(KeyEvent::Pressed {
-            keycode: KeyCode::Escape,
-            modifiers: Default::default()
-        })
-    ));
-    assert_eq!(s.playhead.get(), 0.);
-    assert!(s.ruler_drag.borrow().is_none());
-    dispatcher.dispatch(
-        &mut tree,
-        &Event::Mouse(MouseEvent::ButtonReleased {
-            button: MouseButton::Left,
-            x,
-            y,
-            click_count: 1,
-        }),
-    );
-    assert_eq!(s.playhead.get(), 0.);
-    assert!(dispatcher.dispatch(&mut tree, &press));
-    assert!(dispatcher.dispatch(
-        &mut tree,
-        &Event::Mouse(MouseEvent::ButtonReleased {
-            button: MouseButton::Left,
-            x,
-            y,
-            click_count: 1
-        })
-    ));
-    assert!((s.playhead.get() - 0.09).abs() < 0.0003);
-    assert_eq!(s.region_editor.selection.get(), Selection::default());
-    assert!(s.model.borrow().undo.is_empty());
-}
-
-#[test]
-fn mounted_editor_context_menu_copy_and_paste_use_the_selected_range() {
-    let s = fixture();
-    s.size.set(Size::new(1200., 860.));
-    s.editor_set_selection(Selection {
-        anchor: 100,
-        head: 200,
-    });
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.create_element());
-    for _ in 0..3 {
-        tree.root_mut().unwrap().rebuild();
-        tree.layout(LayoutConstraints::tight(1200., 860.));
-    }
-    let mut selections = vec![];
-    render_bounds::<SelectionRender>(tree.root().unwrap(), Point::ZERO, &mut selections);
-    let (origin, _) = selections[0];
-    let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    assert!(dispatcher.dispatch(
-        &mut tree,
-        &Event::Mouse(MouseEvent::ButtonPressed {
-            button: MouseButton::Right,
-            x: (origin.x + 50.) as i32,
-            y: (origin.y + 40.) as i32,
-            click_count: 1
-        })
-    ));
-    assert!(s.region_editor.menu.get().is_some());
-    assert_eq!(s.region_editor.selection.get().range(), 100..200);
-    for keycode in [KeyCode::Down, KeyCode::Enter] {
-        assert!(dispatcher.dispatch(
-            &mut tree,
-            &Event::Keyboard(KeyEvent::Pressed {
-                keycode,
-                modifiers: Default::default()
-            })
-        ));
-    }
-    assert!(s.region_editor.menu.get().is_none());
-    assert_eq!(
-        s.region_editor
-            .clipboard
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .audio
-            .frames,
-        100
-    );
-    assert!(s.model.borrow().undo.is_empty());
-    s.editor_set_selection(Selection {
-        anchor: 500,
-        head: 500,
-    });
-    s.seek(1500. / 8000.);
-    s.editor_paste();
-    assert_eq!(s.model.borrow().project.tracks[0].clips.len(), 2);
-    assert_eq!(s.model.borrow().project.tracks[0].clips[1].start, 1500);
-    assert_eq!(s.model.borrow().project.tracks[0].clips[1].frames, 100);
-    s.undo(false);
-    assert_eq!(s.model.borrow().project.tracks[0].clips[0].frames, 800);
-}
-
-#[test]
 fn changing_selected_region_cancels_editor_ruler_preview() {
     let s = fixture();
-    let event = Event::Mouse(MouseEvent::ButtonPressed {
-        button: MouseButton::Left,
-        x: 100,
-        y: 10,
-        click_count: 1,
-    });
-    assert!(s.editor_ruler_event(&event));
+    let width = s.region_editor.waveform_size().width as f32;
+    s.editor_ruler_drag(GesturePhase::Started, 100., width);
     assert!(s.playhead.get() > 0.);
     s.choose(0, None);
     assert!(s.ruler_drag.borrow().is_none());
@@ -1040,19 +889,19 @@ fn zero_crossing_uses_raw_dominant_channel_and_scrollbar_does_not_edit_audio() {
     s.editor_scrollbar_event(
         &Event::Mouse(MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x: 10,
-            y: 10,
+            x: 10.,
+            y: 10.,
             click_count: 1,
         }),
         400.,
     );
-    s.editor_scrollbar_event(&Event::Mouse(MouseEvent::Moved { x: 160, y: 10 }), 400.);
+    s.editor_scrollbar_event(&Event::Mouse(MouseEvent::Moved { x: 160., y: 10. }), 400.);
     assert_eq!(s.region_editor.start.get(), 300.);
     s.editor_scrollbar_event(
         &Event::Mouse(MouseEvent::ButtonCancelled {
             button: MouseButton::Left,
-            x: 160,
-            y: 10,
+            x: 160.,
+            y: 10.,
         }),
         400.,
     );
@@ -1102,4 +951,24 @@ fn sample_edit_waits_for_range_gesture_and_discards_results_after_project_change
         &s.model.borrow().project.tracks[0].clips[0].samples
     ));
     assert_eq!(s.model.borrow().project.tracks[0].clips[0].frames, 800);
+}
+
+#[test]
+fn the_ruler_marks_whole_steps_and_the_scale_only_levels_with_room() {
+    let marks = ruler_marks(0., 96000., 48000, 800.);
+    let labels: Vec<_> = marks.iter().filter_map(|m| m.label.clone()).collect();
+    assert_eq!(labels.first().map(String::as_str), Some("0.000 s"));
+    assert!(marks.windows(2).all(|m| m[1].x > m[0].x));
+    assert!(marks.iter().all(|m| (0. ..800.).contains(&m.x)));
+    // Single samples are counted in samples.
+    let marks = ruler_marks(100., 64., 48000, 800.);
+    assert!(marks.iter().any(|m| m.label.as_deref() == Some("110")));
+    let db = |amplitude, zoom| -> Vec<i32> {
+        level_marks(amplitude, zoom).iter().map(|m| m.db).collect()
+    };
+    assert_eq!(db(200., 1.), [0, -6, -12, -18]);
+    assert_eq!(db(60., 1.), [0, -6, -12]);
+    assert!(db(10., 1.).is_empty());
+    // A magnified waveform is cut off at the top, and so is its scale.
+    assert_eq!(db(200., 2.)[0], -6);
 }

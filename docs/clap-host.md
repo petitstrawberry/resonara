@@ -51,15 +51,13 @@ separate choices. Its slot opens a scrollable generic parameter popup; hidden
 parameters are omitted and read-only parameters are displayed without input.
 One Apply restores one inactive instance, edits its parameters and saves once.
 The native GUI negotiation API is available to the future platform adapter;
-custom windows are not yet displayed. The dedicated native slot separates name, bypass,
-and context hit areas; context actions reorder or remove without permanent
-button clutter. Edits and CLAP bypass prepare a replacement graph and switch at
+custom windows are not yet displayed. The slot separates name, bypass and
+menu buttons; the menu reorders or removes, and a drag reorders as well. Edits and CLAP bypass prepare a replacement graph and switch at
 an audio block boundary, preserving transport and the open output device.
 Replaced processors are retired outside rendering before their owners are
 destroyed on the creating thread. Structural swaps initialize fresh DSP state;
 crossfades and crackle-free switching are not guaranteed.
-Keyboard operation after focus uses Enter, Space, and Shift-F10;
-ScarletUI does not currently provide general Tab traversal.
+The buttons of a slot can be reached and pressed with the keyboard.
 
 The slot workflow was checked against [Logic’s plugin controls](https://support.apple.com/guide/logicpro/add-remove-move-and-copy-plug-ins-lgcpbc218a22/mac)
 and [Cubase’s insert controls](https://www.steinberg.help/r/cubase-pro/15.0/en/cubase_nuendo/topics/mixconsole/mixconsole_bypassing_insert_effects_c.html).

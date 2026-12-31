@@ -26,7 +26,15 @@ impl Application for Smoke {
             Window::new("CLAP GUI smoke", self.clone()).size(Size::new(620., 120.)),
         )
     }
-    fn on_idle(&mut self) {
+    fn on_window_created(&mut self, _: &WindowContext, _: &mut dyn scarlet_ui::PlatformWindow) {
+        // Plugin GUI timers are serviced once per runner cycle.
+        scarlet_ui::every(
+            std::time::Duration::from_millis(16),
+            scarlet_ui::wake_application,
+        )
+        .detach();
+    }
+    fn on_window_sync(&mut self, _: &WindowContext, _: &mut dyn scarlet_ui::PlatformWindow) {
         if !self.started.replace(true) {
             for _ in 0..2 {
                 let plugin = plugins::load_bundled_freeverb().expect("bundled Freeverb fixture");

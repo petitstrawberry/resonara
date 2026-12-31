@@ -8,8 +8,8 @@ resonara-core = { path = "../resonara-core" }
 cpal = "0.15.3"
 
 [target.'cfg(target_os = "scarlet")'.dependencies]
-sas-client = { git = "https://github.com/petitstrawberry/Scarlet", rev = "5d0fe3ac8c97289a28599bac22fca4ac26a5f9ca", default-features = false, features = ["std"] }
-scarlet-os = { git = "https://github.com/petitstrawberry/Scarlet", rev = "5d0fe3ac8c97289a28599bac22fca4ac26a5f9ca", default-features = false, features = ["std"] }
+sas-client = { git = "https://github.com/petitstrawberry/Scarlet", rev = "b0527aaccc1a08e2e9a7899a5f9302628de9c29a", default-features = false, features = ["std"] }
+scarlet-os = { git = "https://github.com/petitstrawberry/Scarlet", rev = "b0527aaccc1a08e2e9a7899a5f9302628de9c29a", default-features = false, features = ["std"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("scarlet"))'] }

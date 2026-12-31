@@ -236,11 +236,10 @@ a favorable result. No hardware-device latency or GUI frame-rate was measured.
 ## Native inspector and mixer integration
 
 The track and aux inspectors expose OUTPUT, INSERTS, and SENDS racks using
-ScarletUI and the existing application colors. Inserts use a dedicated retained
-190×26 native slot, rather than an always-visible collection of buttons. The
-slot name opens a floating editor, its power hit area bypasses, its empty state
-opens the picker, and its right-click/chevron menu exposes move/remove actions.
-Enter, Space and Shift-F10 operate the focused slot. The Inspector owns the
+ScarletUI and the application theme. The name of an insert opens its editor, the
+power button bypasses it, the button below the last one opens the picker, and
+the right-click or "⋯" menu has the move and remove actions. A drag reorders the
+inserts of a channel. The Inspector owns the
 full left work-area height, with a single editable name, independently scrolling upper content, and a
 fixed selected-channel strip below. Selected-region metadata is a separate
 collapsible section above the channel name and disappears when no region is
@@ -348,6 +347,5 @@ one undo snapshot across a drag and restores exact values on cancellation.
 
 The send knob is a unipolar nonlinear gain control, not a bipolar pan dial. It
 supports silence, unity reset, finite upper gain, captured relative drag, Escape
-and pointer cancellation, and 1/0.1-dB keyboard steps. Analytic-AA rasterization
-shares the existing pan dial’s rendering approach. Shift-drag depends on focused
-keyboard modifier delivery because current ScarletUI mouse events lack modifiers.
+and pointer cancellation, and 1/0.1-dB keyboard steps. It is a ScarletUI
+`ValueControl` with the same face as the pan knob; Shift makes a drag finer.

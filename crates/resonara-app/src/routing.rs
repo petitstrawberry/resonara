@@ -1,6 +1,6 @@
 //! Native channel-strip routing editor. Accepted edits keep the output running.
 use super::*;
-use resonara_core::{Bus, ChannelRouting, Destination, Insert, InsertKind, Send};
+use resonara_core::{ChannelRouting, Destination, Insert, InsertKind, Send};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum RoutingTarget {
@@ -28,7 +28,7 @@ pub(super) enum RoutingMenu {
 }
 #[derive(Clone)]
 pub(super) struct SendControl {
-    gain: State<f32>,
+    pub(super) gain: State<f32>,
     pub(super) dragging: State<bool>,
     pub(super) focused: State<bool>,
 }
@@ -36,7 +36,7 @@ impl Channel {
     pub(super) fn new(id: u64) -> Self {
         Self {
             gain: state(id, 1.),
-            gain_normalized: state(id + 9, fader::gain_to_fraction(1.)),
+            gain_normalized: state(id + 9, scale::gain_to_fraction(1.)),
             pan: state(id + 1, 0.),
             meter: state(id + 2, "Peak −∞ dBFS".into()),
             peak: state(id + 6, meter::StereoMeter::default()),
@@ -46,7 +46,10 @@ impl Channel {
             dragging_pan: state(id + 4, false),
             canvas: SgfxCanvasHandle::new(),
             playhead_mesh: SgfxMeshHandle::new(),
-            frame: state(id + 5, Arc::new(SgfxCanvasFrame::new(0, BG))),
+            frame: state(
+                id + 5,
+                Arc::new(SgfxCanvasFrame::new(0, Color::TRANSPARENT)),
+            ),
             mesh: SgfxMesh::new(vec![]),
         }
     }
@@ -62,12 +65,11 @@ impl Daw {
             channel.gain.set(bus.gain);
             channel
                 .gain_normalized
-                .set(fader::gain_to_fraction(bus.gain));
+                .set(scale::gain_to_fraction(bus.gain));
             channel.pan.set(bus.pan);
         }
     }
     pub(super) fn choose_bus(&self, id: BusId) {
-        self.insert_focus.borrow_mut().clear();
         if self.busy() {
             return;
         }
@@ -205,7 +207,7 @@ impl Daw {
         };
         let before = routing.clone();
         if let Err(error) = change(routing) {
-            self.status.set(format!("Could not {label}: {error}"));
+            self.fail(format!("Could not {label}: {error}"));
             return;
         }
         if *routing == before {
@@ -214,7 +216,7 @@ impl Daw {
         }
         let next = routing.clone();
         if let Err(error) = candidate.validate_routing() {
-            self.status.set(format!("Could not {label}: {error}"));
+            self.fail(format!("Could not {label}: {error}"));
             return;
         }
         self.edit(label, |m| {
@@ -261,15 +263,21 @@ impl Daw {
         });
     }
     pub(super) fn move_insert(&self, target: RoutingTarget, index: usize, direction: isize) {
-        let destination = index as isize + direction;
-        let valid = target.get(&self.model.borrow().project).is_some_and(|r| {
-            index < r.inserts.len() && destination >= 0 && (destination as usize) < r.inserts.len()
-        });
+        if let Some(destination) = index.checked_add_signed(direction) {
+            self.move_insert_to(target, index, destination);
+        }
+    }
+    /// Move an insert to the place of another one in the same channel.
+    pub(super) fn move_insert_to(&self, target: RoutingTarget, from: usize, to: usize) {
+        let valid = target
+            .get(&self.model.borrow().project)
+            .is_some_and(|r| from < r.inserts.len() && to < r.inserts.len());
         if !valid {
             return;
         }
         self.routing_edit(target, "Move insert", |routing| {
-            routing.inserts.swap(index, destination as usize);
+            let insert = routing.inserts.remove(from);
+            routing.inserts.insert(to, insert);
             Ok(())
         });
     }
@@ -334,53 +342,7 @@ impl Daw {
             Err(error) => self.dialog_error.set(error.into()),
         }
     }
-    pub(super) fn insert_value_dialog(&self, target: RoutingTarget, index: usize) -> AnyView {
-        let kind = target
-            .get(&self.model.borrow().project)
-            .and_then(|r| r.inserts.get(index))
-            .map(|i| i.kind.clone());
-        let (title, help) = match kind {
-            Some(InsertKind::Gain { .. }) => ("Gain · dB", "Enter −120 (silence) to +12 dB"),
-            Some(InsertKind::OnePole { .. }) => (
-                "Low-pass · coefficient",
-                "Enter 0 to 0.9999. Higher values give more smoothing.",
-            ),
-            Some(InsertKind::Delay { .. }) => (
-                "Delay · samples",
-                "Enter 1 to 1,000,000 device-rate samples. Feed-forward, 100% wet.",
-            ),
-            Some(InsertKind::Clap { .. }) => ("CLAP", "Use the generic plugin editor"),
-            None => (
-                "Insert unavailable",
-                "Close this editor and select an existing insert.",
-            ),
-        };
-        let submit = self.clone();
-        let cancel = self.clone();
-        self.insert_popup(AnyView::new(vstack!{
-            label(title).font_size(22.), caption(help),
-            ui::field(self.routing_value.clone()).on_submit(move||submit.submit_insert_value(target,index)).on_cancel(move||cancel.dialog.set(Dialog::None)).autofocus(true).frame_width(300.).input_guard(),
-            Text::from_state(self.dialog_error.clone()).font_size(12.).color(GOLD),
-            row!{self.button("Cancel","Discard parameter input · Escape",|s|s.dialog.set(Dialog::None)),self.button("Apply","Apply insert parameter",move|s|s.submit_insert_value(target,index))}.spacing(8.)
-        }.alignment(Alignment::TopLeading).spacing(14.).padding(24.)), 480.)
-    }
-    pub(super) fn routing_button(
-        &self,
-        text: impl Into<String>,
-        help: &'static str,
-        action: impl Fn(Self) + 'static,
-    ) -> AnyView {
-        let s = self.clone();
-        let status = self.status.clone();
-        AnyView::new(
-            ui::compact_button(text)
-                .font_size(10.)
-                .on_click(move || action(s.clone()))
-                .on_hover(move || status.set(help.into()))
-                .frame_height(24.),
-        )
-    }
-    fn toggle_routing_menu(&self, menu: RoutingMenu) {
+    pub(super) fn toggle_routing_menu(&self, menu: RoutingMenu) {
         if self.busy() {
             return;
         }
@@ -391,157 +353,12 @@ impl Daw {
                 Some(menu)
             });
     }
-    pub(super) fn routing_rack_height(&self, project: &Project, target: RoutingTarget) -> f32 {
-        let Some(routing) = target.get(project) else {
-            return 0.;
-        };
-        let menu = match self.routing_menu.get() {
-            Some(RoutingMenu::Output(t) | RoutingMenu::Send(t)) if t == target => {
-                (project.buses.len() + 2) as f32 * 28.
-            }
-            _ => 0.,
-        };
-        177. + routing.inserts.len() as f32 * 26. + routing.sends.len() as f32 * 26. + menu
-    }
-    pub(super) fn routing_rack(&self, project: &Project, target: RoutingTarget) -> AnyView {
-        let Some(routing) = target.get(project) else {
-            return AnyView::new(Spacer::new());
-        };
-        let output_name = destination_name(project, routing.output);
-        let mut rows: Vec<Box<dyn View>> = vec![
-            Box::new(Rectangle::new().fill(LINE).frame(190., 1.)),
-            Box::new(caption("OUTPUT")),
-            Box::new(
-                self.routing_button(
-                    format!("{}  ▾", ui::elide(&output_name, 23)),
-                    "Choose this channel's main output",
-                    move |s| s.toggle_routing_menu(RoutingMenu::Output(target)),
-                )
-                .frame_width(190.),
-            ),
-        ];
-        if self.routing_menu.get() == Some(RoutingMenu::Output(target)) {
-            rows.push(Box::new(
-                self.routing_button("Stereo Out", "Route directly to the master", move |s| {
-                    s.set_output(target, Destination::Master)
-                })
-                .frame_width(190.),
-            ));
-            for bus in &project.buses {
-                if target == RoutingTarget::Bus(bus.id) {
-                    continue;
-                }
-                let id = bus.id;
-                rows.push(Box::new(
-                    self.routing_button(
-                        destination_name(project, Destination::Bus(id)),
-                        "Route to this bus; feedback cycles are rejected",
-                        move |s| s.set_output(target, Destination::Bus(id)),
-                    )
-                    .frame_width(190.),
-                ));
-            }
-            rows.push(Box::new(
-                self.routing_button(
-                    "New Bus → Aux",
-                    "Create an aux channel and route this output to its bus",
-                    move |s| s.create_aux_route(Some(RoutingMenu::Output(target))),
-                )
-                .frame_width(190.),
-            ));
-        }
-        rows.push(Box::new(
-            row! {caption("INSERTS"),Spacer::new(),caption("pre-fader").font_size(9.)}
-                .frame_width(190.),
-        ));
-        let mut slots: Vec<Box<dyn View>> = Vec::new();
-        for (index, insert) in routing.inserts.iter().enumerate() {
-            let name = match &insert.kind {
-                InsertKind::Clap { plugin } => {
-                    if resonara_core::plugins::is_available(plugin) {
-                        plugin.name.clone()
-                    } else {
-                        format!("{} (missing)", plugin.name)
-                    }
-                }
-                kind => insert_label(kind).0.to_owned(),
-            };
-            let open = self.clone();
-            let bypass = self.clone();
-            let context = self.clone();
-            slots.push(Box::new(
-                insert_slot::InsertSlot::new(
-                    index + 1,
-                    name,
-                    insert.bypass,
-                    false,
-                    self.insert_slot_focus(target, index),
-                    move || open.open_insert_editor(target, index),
-                    move || bypass.toggle_insert(target, index),
-                    move || context.open_insert_actions(target, index),
-                )
-                .frame(190., 26.),
-            ));
-        }
-        let add = self.clone();
-        slots.push(Box::new(
-            insert_slot::InsertSlot::empty(
-                routing.inserts.len() + 1,
-                self.insert_slot_focus(target, routing.inserts.len()),
-                move || add.open_insert_picker(target),
-            )
-            .frame(190., 26.),
-        ));
-        rows.push(Box::new(
-            VStack::new(Children(slots))
-                .spacing(0.)
-                .frame_width(190.)
-                .border(LINE, 1.),
-        ));
-        rows.push(Box::new(caption("SENDS")));
-        let mut send_slots: Vec<Box<dyn View>> = Vec::new();
-        for (index, send) in routing.sends.iter().enumerate() {
-            let control = self.send_control(target, index, send.gain);
-            let change = self.clone();
-            let open = self.clone();
-            let context = self.clone();
-            send_slots.push(Box::new(
-                send_slot::SendSlot::new(
-                    destination_name(project, Destination::Bus(send.target)),
-                    send_level_text(send.gain),
-                    send.enabled,
-                    control.gain,
-                    control.dragging,
-                    control.focused,
-                    move |value| change.send_gain(target, index, value),
-                    move || open.open_send_actions(target, index),
-                    move || context.open_send_actions(target, index),
-                )
-                .frame(190., 26.),
-            ));
-        }
-        let add = self.clone();
-        send_slots.push(Box::new(
-            send_slot::SendSlot::empty(
-                self.send_control(target, routing.sends.len(), 0.).focused,
-                move || add.open_send_picker(target, None),
-            )
-            .frame(190., 26.),
-        ));
-        rows.push(Box::new(
-            VStack::new(Children(send_slots))
-                .spacing(0.)
-                .frame_width(190.)
-                .border(LINE, 1.),
-        ));
-        AnyView::new(
-            VStack::new(Children(rows))
-                .alignment(Alignment::TopLeading)
-                .spacing(4.)
-                .frame_width(190.),
-        )
-    }
-    fn send_control(&self, target: RoutingTarget, index: usize, gain: f32) -> SendControl {
+    pub(super) fn send_control(
+        &self,
+        target: RoutingTarget,
+        index: usize,
+        gain: f32,
+    ) -> SendControl {
         let mut controls = self.send_controls.borrow_mut();
         let control = controls
             .entry((target, index))
@@ -606,24 +423,6 @@ impl Daw {
             Ok(())
         });
     }
-    pub(super) fn bus_strip(
-        &self,
-        bus: &Bus,
-        c: &Channel,
-        fader_height: f32,
-        strip_height: f32,
-        selected: bool,
-    ) -> AnyView {
-        let id = bus.id;
-        let select = self.clone();
-        let status = self.status.clone();
-        let full_name = bus.name.clone();
-        AnyView::new(vstack!{
-            Rectangle::new().fill(ACCENT).frame(90.,3.),
-            ui::button(ui::elide(&bus.name,14)).font_size(10.).on_click(move||select.choose_bus(id)).frame(92.,24.).on_hover(move||status.set(full_name.clone())),
-            self.channel_strip_controls(RoutingTarget::Bus(id),c,bus.gain,bus.pan,bus.mute,None,fader_height,false)
-        }.spacing(2.).padding(4.).frame(100.,strip_height-2.).background(if selected{RAISED}else{PANEL}).border(LINE,1.))
-    }
 }
 #[derive(Clone, Copy)]
 pub(super) enum SendEdit {
@@ -638,14 +437,6 @@ pub(super) fn destination_name(project: &Project, destination: Destination) -> S
             || "Missing bus".into(),
             |b| format!("Bus {} → {}", id.0, b.name),
         ),
-    }
-}
-fn insert_label(kind: &InsertKind) -> (&'static str, String) {
-    match kind {
-        InsertKind::Gain { gain } => ("Gain", ui::db(*gain)),
-        InsertKind::OnePole { coefficient } => ("Low-pass", format!("Coef {coefficient:.3}")),
-        InsertKind::Delay { frames } => ("Delay", format!("{frames} samples")),
-        InsertKind::Clap { plugin } => ("CLAP", plugin.name.clone()),
     }
 }
 fn parse_insert(

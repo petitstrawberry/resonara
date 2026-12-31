@@ -1,6 +1,7 @@
 //! Selected-region workspace. Selection and zoom are independent of arrangement
 //! navigation; source peaks and the waveform mesh survive transport animation.
 use super::*;
+use crate::theme::{self, CONTROL_HEIGHT};
 use scarlet_ui::{
     element::{Element, ElementRenderObject, LayoutConstraints, RenderElement, UpdateResult},
     renderer::PaintContext,
@@ -10,9 +11,17 @@ use std::any::Any;
 macro_rules! row { ($($v:expr),* $(,)?) => { HStack::new(Children(vec![$(Box::new($v) as Box<dyn View>),*])) }; }
 macro_rules! column { ($($v:expr),* $(,)?) => { VStack::new(Children(vec![$(Box::new($v) as Box<dyn View>),*])) }; }
 
-const SIDEBAR: f32 = 166.;
+const SIDEBAR: f32 = 216.;
+/// Width of a number in the sidebar.
+const FIELD: f32 = 74.;
+/// Width of a position in the sidebar, which has more digits.
+const WIDE_FIELD: f32 = 116.;
 const TOOLBAR: f32 = CONTROL_HEIGHT + 8.;
-const RULER: f32 = 24.;
+const RULER: f32 = 26.;
+/// Width of the level scale beside the waveform.
+const SCALE: f32 = 40.;
+/// Room above and below the full scale of a channel, for the fade handles.
+const LANE_MARGIN: f32 = 14.;
 const FOOTER: f32 = CONTROL_HEIGHT + 4.;
 
 fn local_state<T: 'static>(value: T) -> State<T> {
@@ -74,7 +83,6 @@ pub(super) struct RegionEditor {
     pub selection: State<Selection>,
     pub(super) clipboard: RefCell<Option<region_audio_edits::AudioClipboard>>,
     pub(super) menu: State<Option<Point>>,
-    pub(super) menu_choice: Cell<usize>,
     drag: Cell<Option<Selection>>,
     select_all: Cell<bool>,
     start: Cell<f64>,
@@ -112,7 +120,6 @@ impl RegionEditor {
             selection: local_state(Selection::default()),
             clipboard: RefCell::new(None),
             menu: local_state(None),
-            menu_choice: Cell::new(0),
             drag: Cell::new(None),
             select_all: Cell::new(false),
             start: Cell::new(0.),
@@ -140,13 +147,13 @@ impl RegionEditor {
             mesh: SgfxMeshHandle::new(),
             mesh_revision: Cell::new(0),
             cache: RefCell::new(None),
-            frame: local_state(Arc::new(SgfxCanvasFrame::new(0, BG))),
+            frame: local_state(Arc::new(SgfxCanvasFrame::new(0, Color::TRANSPARENT))),
         }
     }
     fn waveform_size(&self) -> Size {
         let size = self.size.get();
         Size::new(
-            (size.width - SIDEBAR - 1.).max(200.),
+            (size.width - SIDEBAR - 1. - SCALE).max(200.),
             (size.height - TOOLBAR - RULER - FOOTER).max(80.),
         )
     }
@@ -276,18 +283,53 @@ impl Daw {
             return;
         }
         let mut vertices = Vec::new();
-        let color = ui::color(track);
+        let colors = self.wave_colors.get();
+        let color = colors.tracks[track % colors.tracks.len()];
         let lanes = editor_lanes(clip.source_channels, size.height);
+        // The body is a soft tone under a solid outline: the shape stays
+        // readable where the audio is dense, and the lines show around it.
+        let body = wave::mix(colors.background, color, 0.45);
+        let level = wave::mix(colors.background, colors.grid, 0.6);
+        let center = wave::mix(colors.background, colors.muted, 0.6);
         let mut m = self.model.borrow_mut();
+        let rate = m.project.sample_rate;
         let peaks = &mut m.peaks;
+        for mark in ruler_marks(e.start.get(), e.span.get(), rate, size.width) {
+            if mark.label.is_some() {
+                wave::rectangle(
+                    &mut vertices,
+                    mark.x,
+                    0.,
+                    1.,
+                    size.height,
+                    colors.grid,
+                    size.width,
+                    size.height,
+                );
+            }
+        }
         for lane in &lanes {
+            for mark in level_marks(lane.amplitude, e.amplitude.get()) {
+                for y in [lane.center - mark.offset, lane.center + mark.offset] {
+                    wave::rectangle(
+                        &mut vertices,
+                        0.,
+                        y,
+                        size.width,
+                        1.,
+                        level,
+                        size.width,
+                        size.height,
+                    );
+                }
+            }
             wave::rectangle(
                 &mut vertices,
                 0.,
                 lane.center,
                 size.width,
                 1.,
-                LINE,
+                center,
                 size.width,
                 size.height,
             );
@@ -325,6 +367,7 @@ impl Daw {
                 continue;
             }
             let columns = size.width.ceil() as usize;
+            let mut previous: Option<(f32, f32)> = None;
             for column in 0..columns {
                 let from = (e.start.get() + column as f64 / size.width as f64 * e.span.get())
                     .floor() as usize;
@@ -338,16 +381,29 @@ impl Daw {
                 let bottom = lane.center
                     - (envelope.min[lane.channel] * e.amplitude.get()).clamp(-1., 1.)
                         * lane.amplitude;
-                wave::rectangle(
-                    &mut vertices,
-                    column as f32,
-                    top,
-                    1.,
-                    (bottom - top).max(0.8),
-                    color,
-                    size.width,
-                    size.height,
-                );
+                let bottom = bottom.max(top + OUTLINE);
+                // Each side of the outline reaches the one of the column before,
+                // so that a steep attack is a line and not a row of dots.
+                let (last_top, last_bottom) = previous.unwrap_or((top, bottom));
+                let upper = (top.min(last_top), top.max(last_top) + OUTLINE);
+                let lower = (bottom.min(last_bottom) - OUTLINE, bottom.max(last_bottom));
+                for (from, to, color) in [
+                    (top, bottom, body),
+                    (upper.0, upper.1, color),
+                    (lower.0, lower.1, color),
+                ] {
+                    wave::rectangle(
+                        &mut vertices,
+                        column as f32,
+                        from,
+                        1.,
+                        to - from,
+                        color,
+                        size.width,
+                        size.height,
+                    );
+                }
+                previous = Some((top, bottom));
             }
         }
         if lanes.len() == 2 {
@@ -357,7 +413,7 @@ impl Daw {
                 size.height / 2.,
                 size.width,
                 1.,
-                LINE,
+                colors.grid,
                 size.width,
                 size.height,
             );
@@ -365,7 +421,7 @@ impl Daw {
         let revision = e.mesh_revision.get().wrapping_add(1);
         e.mesh_revision.set(revision);
         let frame = Arc::new(
-            SgfxCanvasFrame::new(revision, BG)
+            SgfxCanvasFrame::new(revision, colors.background)
                 .reference_aspect(size.width / size.height)
                 .draw(SgfxCanvasDraw::new(
                     SgfxMesh::with_handle(e.mesh, revision, vertices),
@@ -438,8 +494,7 @@ impl Daw {
                 head: end,
             }),
             _ => {
-                self.status
-                    .set("Selection needs ordered start/end positions inside this region".into());
+                self.fail("Selection needs ordered start/end positions inside this region");
             }
         }
     }
@@ -603,6 +658,14 @@ impl Daw {
         let e = &self.region_editor;
         match event {
             Event::Mouse(MouseEvent::ButtonPressed {
+                button: MouseButton::Right,
+                x,
+                ..
+            }) => {
+                self.editor_context_press(*x as f32);
+                false
+            }
+            Event::Mouse(MouseEvent::ButtonPressed {
                 button: MouseButton::Left,
                 x,
                 y,
@@ -618,7 +681,7 @@ impl Daw {
                     map(clip.edit.fade_in.min(clip.frames)).clamp(5., e.waveform_size().width - 5.);
                 let fade_out_x = map(clip.frames - clip.edit.fade_out.min(clip.frames))
                     .clamp(5., e.waveform_size().width - 5.);
-                if *y <= 14
+                if *y <= 14.
                     && !self.region_processing_active()
                     && ((*x as f32 - fade_in_x).abs() <= 8. || (*x as f32 - fade_out_x).abs() <= 8.)
                 {
@@ -675,8 +738,8 @@ impl Daw {
                     return true;
                 }
                 let width = e.waveform_size().width;
-                if *x < 0 || *x as f32 > width {
-                    let direction = if *x < 0 { -1. } else { 1. };
+                if *x < 0. || *x > width {
+                    let direction = if *x < 0. { -1. } else { 1. };
                     e.set_view(
                         e.start.get() + e.span.get() * direction * 0.04,
                         e.span.get(),
@@ -739,7 +802,7 @@ impl Daw {
                 } else if e.modifiers.get().alt {
                     self.editor_amplitude(2f32.powf(*delta_y as f32 / 240.));
                 } else {
-                    let delta = if *delta_x != 0 { *delta_x } else { *delta_y };
+                    let delta = if *delta_x != 0. { *delta_x } else { *delta_y };
                     // Native deltas are already normalized to the user's scroll direction.
                     self.editor_scroll(delta as f64 / 480.);
                 }
@@ -855,36 +918,38 @@ impl Daw {
             self.editor_redraw();
         }
     }
-    fn editor_ruler_event(&self, event: &Event) -> bool {
+    /// One step of a drag at `x` in an editor ruler of `width`.
+    fn editor_ruler_drag(&self, phase: GesturePhase, x: f32, width: f32) {
         let Some((_, _, clip, rate, _)) = self.editor_selected() else {
-            return false;
+            return;
         };
         let e = &self.region_editor;
-        if matches!(
-            event,
-            Event::Mouse(MouseEvent::ButtonPressed {
-                button: MouseButton::Left,
-                ..
-            })
-        ) {
-            e.ruler_bounds.set(Some((
-                clip.start as f64 / rate as f64,
-                (clip.start + clip.frames as u64) as f64 / rate as f64,
-            )));
+        let rate = rate as f64;
+        match phase {
+            GesturePhase::Started => {
+                e.ruler_bounds.set(Some((
+                    clip.start as f64 / rate,
+                    (clip.start + clip.frames as u64) as f64 / rate,
+                )));
+                self.ruler_press(
+                    x,
+                    (clip.start as f64 + e.start.get()) / rate,
+                    e.span.get() / rate,
+                    width,
+                );
+            }
+            GesturePhase::Moved => {
+                self.ruler_move(x);
+            }
+            GesturePhase::Ended => {
+                self.ruler_release(x);
+                e.ruler_bounds.set(None);
+            }
+            _ => {
+                self.cancel_ruler_drag();
+                e.ruler_bounds.set(None);
+            }
         }
-        let consumed = self.ruler_event(
-            event,
-            (clip.start as f64 + e.start.get()) / rate as f64,
-            e.span.get() / rate as f64,
-            e.waveform_size().width,
-        );
-        if matches!(
-            event,
-            Event::Mouse(MouseEvent::ButtonReleased { .. } | MouseEvent::ButtonCancelled { .. })
-        ) {
-            e.ruler_bounds.set(None);
-        }
-        consumed
     }
 
     pub(super) fn editor_trim(&self) {
@@ -954,12 +1019,11 @@ impl Daw {
             return;
         }
         let Ok(value) = text.trim().parse::<f32>() else {
-            self.status.set("Region gain must be a number in dB".into());
+            self.fail("Region gain must be a number in dB");
             return;
         };
         if !value.is_finite() || !(-60.0..=24.0).contains(&value) {
-            self.status
-                .set("Region gain must be between −60 and +24 dB".into());
+            self.fail("Region gain must be between −60 and +24 dB");
             return;
         }
         if value == clip.edit.gain_db {
@@ -991,8 +1055,7 @@ impl Daw {
             parse(self.region_editor.fade_in.get(), clip.edit.fade_in),
             parse(self.region_editor.fade_out.get(), clip.edit.fade_out),
         ) else {
-            self.status
-                .set("Fades must be milliseconds between 0 and the region length".into());
+            self.fail("Fades must be milliseconds between 0 and the region length");
             return;
         };
         if fade_in == clip.edit.fade_in && fade_out == clip.edit.fade_out {
@@ -1012,7 +1075,12 @@ impl Daw {
         });
     }
     pub(super) fn region_editor_view(&self) -> AnyView {
-        AnyView::new(EditorWorkspace(self.clone()))
+        let geometry = self.clone();
+        AnyView::new(
+            EditorWorkspace(self.clone())
+                .frame(f32::INFINITY, f32::INFINITY)
+                .on_geometry_change(|g| g.size(), move |size| geometry.editor_resized(size)),
+        )
     }
 
     fn region_editor_content(&self) -> AnyView {
@@ -1021,14 +1089,13 @@ impl Daw {
             let geometry = self.clone();
             return AnyView::new(
                 vstack! {
-                    label("Select an audio region").font_size(16.),
-                    caption("Edit its waveform, gain, fades and direction here."),
-                    caption("Double-click a region in the arrangement to open the editor."),
+                    theme::label("Select an audio region").font_size(16.),
+                    theme::caption("Edit its waveform, gain, fades and direction here."),
+                    theme::caption("Double-click a region in the arrangement to open the editor."),
                     self.editor_button("Paste at playhead", Some(Icon::Clipboard), "Paste the copied region on the selected track · Cmd/Ctrl+V", e.clipboard.borrow().is_some() && self.model.borrow().selected_bus.is_none(), |s| s.editor_paste()).frame(150., CONTROL_HEIGHT)
                 }
                 .spacing(10.)
                 .frame(f32::INFINITY, f32::INFINITY)
-                .background(BG)
                 .on_geometry_change(|g| g.size(), move |size| geometry.editor_resized(size)),
             );
         };
@@ -1043,43 +1110,117 @@ impl Daw {
         let end_field = self.clone();
         let event = self.clone();
         let key = self.clone();
-        let geometry = self.clone();
         let ruler = self.clone();
         self.editor_refresh_range_fields(rate);
-        let fades = AnyView::new(vstack! {
-            row! {caption("Fade in · ms").frame_width(75.), ui::compact_field(e.fade_in.clone()).on_submit(move || fade_in.editor_fades()).blur_on_submit(true).frame(65., CONTROL_HEIGHT).input_guard()}.spacing(2.),
-            row! {caption("Fade out · ms").frame_width(75.), ui::compact_field(e.fade_out.clone()).on_submit(move || fade_out.editor_fades()).blur_on_submit(true).frame(65., CONTROL_HEIGHT).input_guard()}.spacing(2.),
-            caption(if clip.edit.has_inherited_fades() { "Original envelope retained" } else { "Drag handles on the waveform" }).font_size(9.)
-        }.spacing(7.).alignment(Alignment::TopLeading));
-        let sidebar = ScrollView::new(column! {
-            caption("AUDIO REGION").font_size(9.),
-            ui::name_label(&name, 20, 12., self.status.clone()).frame_width(SIDEBAR - 24.),
-            caption(format!("Region {} · {}", index + 1, if clip.source_channels == 1 { "Mono" } else { "Stereo" })).font_size(10.),
-            caption(format!("{} Hz · {:.3} s", rate, clip.frames as f64 / rate as f64)).font_size(10.),
-            Rectangle::new().fill(LINE).frame(SIDEBAR - 24., 1.),
-            caption("REGION LEVEL / FADES").font_size(9.),
-            row! {caption("Gain · dB").frame_width(75.), ui::compact_field(e.gain.clone()).on_submit(move || gain.editor_gain()).blur_on_submit(true).frame(65., CONTROL_HEIGHT).input_guard()}.spacing(2.),
-            fades,
-            row! {self.header_button("Normalize", "Normalize the whole region to the target dBFS", |s| s.editor_normalize()).frame(75., CONTROL_HEIGHT), ui::compact_field(e.normalize.clone()).on_submit(move || normalize.editor_normalize()).blur_on_submit(true).frame(65., CONTROL_HEIGHT).input_guard()}.spacing(2.),
-            caption("Peak target · dBFS").font_size(9.),
-            self.header_button(if range.is_empty() { "Reverse region" } else { "Reverse selection" }, "Reverse the selected audio; with no range, reverse the region", |s| s.editor_reverse_range()).frame(SIDEBAR - 24., CONTROL_HEIGHT),
-            Rectangle::new().fill(LINE).frame(SIDEBAR - 24., 1.),
-            caption("SELECTION").font_size(9.),
-            row! {caption("Start").frame_width(40.), ui::compact_field(e.range_start.clone()).on_submit(move || start_field.editor_submit_range()).blur_on_submit(true).frame(100., CONTROL_HEIGHT).input_guard()}.spacing(2.),
-            row! {caption("End").frame_width(40.), ui::compact_field(e.range_end.clone()).on_submit(move || end_field.editor_submit_range()).blur_on_submit(true).frame(100., CONTROL_HEIGHT).input_guard()}.spacing(2.),
-            self.header_button(if e.sample_units.get() { "Samples" } else { "Seconds" }, "Switch selection positions between seconds and samples", |s| {
-                s.region_editor.sample_units.set(!s.region_editor.sample_units.get());
-                if let Some((_, _, _, rate, _)) = s.editor_selected() { s.editor_refresh_range_fields(rate); }
-                s.changed();
-            }).frame(SIDEBAR - 24., CONTROL_HEIGHT),
-            self.header_button(if e.zero_cross.get() { "Zero crossing · On" } else { "Zero crossing · Off" }, "Snap range boundaries to nearby source zero crossings", |s| { s.region_editor.zero_cross.set(!s.region_editor.zero_cross.get()); s.changed(); }).frame(SIDEBAR - 24., CONTROL_HEIGHT),
-            Rectangle::new().fill(LINE).frame(SIDEBAR - 24., 1.),
-            self.header_button(&format!("Waveform {:.2}×", e.amplitude.get()), "Display magnification only · Option + wheel for continuous adjustment", |s| {
-                let next = if s.region_editor.amplitude.get() >= 8. { 0.5 } else { s.region_editor.amplitude.get() * 2. };
-                s.region_editor.amplitude.set(next); s.editor_redraw();
-            }).frame(SIDEBAR - 24., CONTROL_HEIGHT),
-            self.editor_button("Cancel processing", None, "Cancel the pending audio edit", self.region_processing_active(), |s| s.cancel_region_processing()).frame(SIDEBAR - 24., CONTROL_HEIGHT)
-        }.spacing(7.).alignment(Alignment::TopLeading).padding(12.)).frame(SIDEBAR, e.size.get().height).background(PANEL);
+        let units = self.clone();
+        let boundaries = self.clone();
+        let row_width = SIDEBAR - 28.;
+        let divider = || {
+            Rectangle::new()
+                .fill(SystemColor::Divider)
+                .frame(row_width, 1.)
+        };
+        let number = |label: &str, state: &State<String>, range, step, submit: Rc<dyn Fn()>| {
+            sidebar_row(
+                label,
+                NumberField::new(number_of(state))
+                    .range(range)
+                    .step(step)
+                    .decimals(1)
+                    .on_submit(move || submit())
+                    .frame(FIELD, CONTROL_HEIGHT)
+                    .accessibility_label(label),
+            )
+        };
+        let longest = clip.frames as f64 * 1000. / rate as f64;
+        let activity: AnyView = if self.region_processing_active() {
+            AnyView::new(
+                row! {
+                    Spinner::new().size(14.),
+                    theme::caption("Processing…"),
+                    Spacer::new(),
+                    self.tool_text("Cancel", "Cancel the pending audio edit", |s| {
+                        s.cancel_region_processing()
+                    })
+                }
+                .spacing(6.)
+                .frame_width(row_width),
+            )
+        } else {
+            AnyView::new(Spacer::new().frame(0., 0.))
+        };
+        let sidebar = ScrollView::new(
+            column! {
+                theme::label(theme::elide(&name, 22)).bold().help(name.clone()),
+                theme::caption(format!(
+                    "Region {} · {}",
+                    index + 1,
+                    if clip.source_channels == 1 { "Mono" } else { "Stereo" }
+                )),
+                theme::caption(format!("{} Hz · {:.3} s", rate, clip.frames as f64 / rate as f64)),
+                activity,
+                divider(),
+                theme::section_title("Level and fades"),
+                number("Gain · dB", &e.gain, -60.0..=24.0, 0.5, Rc::new(move || gain.editor_gain())),
+                number("Fade in · ms", &e.fade_in, 0.0..=longest, 1., Rc::new(move || fade_in.editor_fades())),
+                number("Fade out · ms", &e.fade_out, 0.0..=longest, 1., Rc::new(move || fade_out.editor_fades())),
+                theme::caption(if clip.edit.has_inherited_fades() {
+                    "Original envelope retained"
+                } else {
+                    "Or drag the handles on the waveform"
+                })
+                .font_size(10.),
+                divider(),
+                theme::section_title("Process"),
+                number("Peak · dBFS", &e.normalize, -60.0..=0.0, 0.5, Rc::new(move || normalize.editor_normalize())),
+                row! {
+                    self.editor_button("Normalize", None, "Normalize the whole region to the target peak", !self.region_processing_active(), |s| s.editor_normalize()),
+                    self.editor_button(
+                        "Reverse",
+                        None,
+                        if range.is_empty() { "Reverse the region" } else { "Reverse the selected audio" },
+                        !self.region_processing_active(),
+                        |s| s.editor_reverse_range(),
+                    )
+                }
+                .spacing(6.),
+                divider(),
+                theme::section_title("Selection"),
+                Picker::new(e.sample_units.clone())
+                    .option(false, "Seconds")
+                    .option(true, "Samples")
+                    .style(PickerStyle::Segmented)
+                    .on_change(move |_| {
+                        if let Some((_, _, _, rate, _)) = units.editor_selected() {
+                            units.editor_refresh_range_fields(rate);
+                        }
+                        units.changed();
+                    }),
+                sidebar_row("Start", editor_field(e.range_start.clone()).on_submit(move || start_field.editor_submit_range()).blur_on_submit(true).frame(WIDE_FIELD, CONTROL_HEIGHT).accessibility_label("Start of the selection")),
+                sidebar_row("End", editor_field(e.range_end.clone()).on_submit(move || end_field.editor_submit_range()).blur_on_submit(true).frame(WIDE_FIELD, CONTROL_HEIGHT).accessibility_label("End of the selection")),
+                sidebar_row(
+                    "Snap to zero",
+                    Toggle::new(e.zero_cross.clone())
+                        .on_change(move |_| boundaries.changed())
+                        .help("Snap range boundaries to nearby source zero crossings")
+                        .accessibility_label("Snap to zero"),
+                ),
+                divider(),
+                sidebar_row(
+                    "Waveform",
+                    self.tool_text(&format!("{:.1}×", e.amplitude.get()), "Display magnification only · Option + wheel for continuous adjustment", |s| {
+                        let next = if s.region_editor.amplitude.get() >= 8. { 0.5 } else { s.region_editor.amplitude.get() * 2. };
+                        s.region_editor.amplitude.set(next);
+                        s.editor_redraw();
+                    }),
+                )
+            }
+            .spacing(8.)
+            .alignment(Alignment::TopLeading)
+            .padding_insets(EdgeInsets::new(14., 10., 14., 12.)),
+        )
+        .vertical()
+        .frame(SIDEBAR, e.size.get().height);
         let available = !self.region_processing_active() && !self.busy();
         let selected = !range.is_empty();
         let toolbar = row! {
@@ -1087,14 +1228,14 @@ impl Daw {
             self.editor_action(Icon::Clipboard, "Paste a region at the playhead without shifting later audio · Cmd/Ctrl+V", available && e.clipboard.borrow().is_some(), |s| s.editor_paste()),
             self.editor_action(Icon::Trash, "Delete selected audio without copying or shifting later audio", available && selected, |s| s.editor_delete_range()),
             self.editor_action(Icon::VolumeOff, "Silence selection without changing its length", available && selected, |s| s.editor_silence()),
-            Rectangle::new().fill(LINE).frame(1., 18.),
+            Rectangle::new().fill(SystemColor::Divider).frame(1., 18.),
             self.editor_action(Icon::Cut, "Split at cursor / range boundaries · S", available && selection.head > 0 && range.start < clip.frames, |s| s.editor_split()),
             Spacer::new(),
-            self.header_icon(Icon::ZoomOut, "Zoom out · −", false, |s| s.editor_zoom(2.)),
-            self.header_icon(Icon::ZoomIn, "Zoom in · +", false, |s| s.editor_zoom(0.5)),
+            self.switch(Icon::ZoomOut, "Zoom out · −", false, |s| s.editor_zoom(2.)),
+            self.switch(Icon::ZoomIn, "Zoom in · +", false, |s| s.editor_zoom(0.5)),
             self.editor_action(Icon::ArrowsMaximize, "Fit entire region · F", true, |s| s.editor_fit()),
             self.editor_action(Icon::Search, "Zoom to selection", selected, |s| s.editor_zoom_selection())
-        }.spacing(4.).padding_insets(EdgeInsets::new(6., 4., 6., 4.)).frame(size.width, TOOLBAR).background(PANEL);
+        }.spacing(4.).padding_insets(EdgeInsets::new(6., 4., 6., 4.)).frame(size.width + SCALE, TOOLBAR);
         let marks = EditorRuler {
             start: e.start.get(),
             span: e.span.get(),
@@ -1104,9 +1245,11 @@ impl Daw {
             region_start: clip.start as f64,
         }
         .frame(size.width, RULER)
-        .alignment(Alignment::TopLeading)
-        .on_event(move |event| ruler.editor_ruler_event(event));
-        let mut layers: Vec<Box<dyn View>> = vec![
+        .on_drag_gesture(DragGesture::new().minimum_distance(0.), move |drag| {
+            ruler.editor_ruler_drag(drag.phase, drag.location.x, drag.size.width)
+        })
+        .accessibility_label("Editor ruler");
+        let layers: Vec<Box<dyn View>> = vec![
             Box::new(SgfxCanvas::from_state(
                 e.canvas,
                 size.width,
@@ -1133,26 +1276,15 @@ impl Daw {
                 size,
             )),
         ];
-        for lane in editor_lanes(clip.source_channels, size.height) {
-            layers.push(Box::new(
-                caption(if clip.source_channels == 1 {
-                    "M"
-                } else if lane.channel == 0 {
-                    "L"
-                } else {
-                    "R"
-                })
-                .font_size(9.)
-                .padding_insets(EdgeInsets::new(5., lane.top + 3., 0., 0.)),
-            ));
-        }
         let waveform = ZStack::new(Children(layers))
             .alignment(Alignment::TopLeading)
             .frame(size.width, size.height)
             .clip()
             .on_event(move |event_| event.editor_event(event_))
+            .context_menu(self.editor_context_menu())
             .focusable(e.focused.clone())
-            .on_key(move |event| key.editor_key(event));
+            .on_key(move |event| key.editor_key(event))
+            .accessibility_label("Waveform");
         let readout = if e.sample_units.get() {
             if range.is_empty() {
                 format!("{} smp", selection.head)
@@ -1164,21 +1296,35 @@ impl Daw {
         } else {
             format!("{:.3} s selected", range.len() as f64 / rate as f64)
         };
-        let scroll_width = (size.width - 178.).max(80.);
+        let scroll_width = (size.width + SCALE - 190.).max(80.);
         let scrolling = self.clone();
         let footer = row! {
-            caption(readout).font_size(10.).frame_width(104.),
-            self.header_icon(Icon::ChevronLeft, "Scroll the editor left", false, |s| s.editor_scroll(-0.25)),
+            theme::caption(readout).frame_width(104.),
+            self.switch(Icon::ChevronLeft, "Scroll the editor left", false, |s| s.editor_scroll(-0.25)),
             EditorScrollbar { daw: self.clone(), frames: clip.frames, width: scroll_width }.on_event(move |event| scrolling.editor_scrollbar_event(event, scroll_width)),
-            self.header_icon(Icon::ChevronRight, "Scroll the editor right", false, |s| s.editor_scroll(0.25))
-        }.spacing(4.).padding_insets(EdgeInsets::new(3., 0., 3., 0.)).frame(size.width, FOOTER).background(PANEL);
+            self.switch(Icon::ChevronRight, "Scroll the editor right", false, |s| s.editor_scroll(0.25))
+        }.spacing(4.).padding_insets(EdgeInsets::new(10., 0., 6., 0.)).frame(size.width + SCALE, FOOTER);
         AnyView::new(row! {
             sidebar,
-            Rectangle::new().fill(LINE).frame(1., e.size.get().height),
-            vstack! {toolbar, marks, waveform, footer}.spacing(0.).alignment(Alignment::TopLeading).frame(size.width, e.size.get().height)
-        }.spacing(0.).frame(f32::INFINITY, f32::INFINITY).background(BG).on_geometry_change(|g| g.size(), move |size| {
-            geometry.editor_resized(size);
-        }))
+            Rectangle::new().fill(SystemColor::Divider).frame(1., e.size.get().height),
+            vstack! {
+                toolbar,
+                row! { Rectangle::new().fill(SystemColor::BackgroundSecondary).frame(SCALE, RULER), marks }.spacing(0.),
+                row! {
+                    LevelScale {
+                        channels: clip.source_channels,
+                        zoom: e.amplitude.get(),
+                        height: size.height,
+                    },
+                    waveform
+                }
+                .spacing(0.),
+                footer
+            }
+            .spacing(0.)
+            .alignment(Alignment::TopLeading)
+            .frame(size.width + SCALE, e.size.get().height)
+        }.spacing(0.).frame(f32::INFINITY, f32::INFINITY))
     }
     fn editor_resized(&self, size: Size) {
         let old = self.region_editor.size.get();
@@ -1199,22 +1345,23 @@ impl Daw {
     ) -> AnyView {
         let clicked = self.clone();
         let hovered = self.clone();
-        let color = if enabled { TEXT } else { MUTED };
-        let mut button = ui::compact_button(text).text_color(color);
+        let color: AdaptiveColor = if enabled {
+            SystemColor::Text.into()
+        } else {
+            SystemColor::TextSecondary.into()
+        };
+        let _ = (color, hovered);
+        let mut button = Button::new(text)
+            .font_size(12.)
+            .header_style()
+            .enabled(enabled);
         if let Some(icon) = icon {
-            button = button
-                .icon(icon)
-                .icon_size(IconSize::Small)
-                .icon_color(color);
+            button = button.icon(icon).icon_size(IconSize::Small);
         }
         AnyView::new(
             button
-                .on_click(move || {
-                    if enabled {
-                        action(clicked.clone());
-                    }
-                })
-                .on_hover(move || hovered.status.set(help.into()))
+                .on_click(move || action(clicked.clone()))
+                .help(help)
                 .frame_height(CONTROL_HEIGHT),
         )
     }
@@ -1226,21 +1373,19 @@ impl Daw {
         action: impl Fn(Self) + 'static,
     ) -> AnyView {
         let clicked = self.clone();
-        let hovered = self.clone();
         AnyView::new(
             Button::icon_only(icon)
                 .icon_size(IconSize::Small)
-                .padding(4.)
-                .background_color(if enabled { RAISED } else { PANEL })
-                .icon_color(if enabled { TEXT } else { MUTED })
-                .border_color(if enabled { LINE } else { PANEL })
+                .header_style()
+                .enabled(enabled)
                 .on_click(move || {
                     if enabled {
                         action(clicked.clone());
                     }
                 })
-                .on_hover(move || hovered.status.set(help.into()))
-                .frame(CONTROL_HEIGHT, CONTROL_HEIGHT),
+                .help(help)
+                .frame(CONTROL_HEIGHT, CONTROL_HEIGHT)
+                .accessibility_label(theme::control_name(help)),
         )
     }
     fn editor_scrollbar_event(&self, event: &Event, width: f32) -> bool {
@@ -1314,14 +1459,9 @@ impl Daw {
 struct EditorWorkspace(Daw);
 impl View for EditorWorkspace {
     fn create_element(&self) -> Box<dyn Element> {
-        Box::new(RenderElement::with_view_children_and_updater(
+        Box::new(scarlet_ui::ComponentElement::new_with_builder(
             self.clone(),
-            |s| EditorWorkspaceRender(s.0.region_editor.size.get()),
-            |r, s| {
-                r.0 = s.0.region_editor.size.get();
-                UpdateResult::Updated
-            },
-            |s| vec![Box::new(s.0.region_editor_content())],
+            |s| Box::new(s.0.region_editor_content()),
         ))
     }
     fn listenables(&self) -> Vec<&dyn Listenable> {
@@ -1331,40 +1471,27 @@ impl View for EditorWorkspace {
         self
     }
 }
-struct EditorWorkspaceRender(Size);
-impl ElementRenderObject for EditorWorkspaceRender {
-    fn update_needs_layout(&self) -> bool {
-        true
-    }
-    fn layout(&mut self, constraints: LayoutConstraints) -> Size {
-        let available = Size::new(
-            if constraints.max_width.is_finite() {
-                constraints.max_width
-            } else {
-                self.0.width
-            },
-            if constraints.max_height.is_finite() {
-                constraints.max_height
-            } else {
-                self.0.height
-            },
-        );
-        self.0 = available.constrain(
-            Size::new(constraints.min_width, constraints.min_height),
-            Size::new(constraints.max_width, constraints.max_height),
-        );
-        self.0
-    }
-    fn size(&self) -> Size {
-        self.0
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-    fn render(&mut self) {}
+
+/// A name with its control at the other end of the sidebar.
+fn sidebar_row(label: &str, control: impl View + Clone + 'static) -> AnyView {
+    AnyView::new(
+        row! { theme::label(label), Spacer::new(), control }
+            .spacing(6.)
+            .frame_width(SIDEBAR - 28.),
+    )
+}
+
+/// The number in the text of a field, which its edit reads once submitted.
+fn number_of(text: &State<String>) -> Binding<f64> {
+    text.bind_map(
+        |text| text.trim().parse().unwrap_or(0.),
+        |text, value: f64| *text = format!("{value:.1}"),
+    )
+}
+
+/// A compact field of the sidebar.
+fn editor_field(value: State<String>) -> TextField {
+    TextField::new(value).font_size(11.).padding(4.)
 }
 
 fn editor_lanes(channels: u16, height: f32) -> Vec<wave::Lane> {
@@ -1378,7 +1505,7 @@ fn editor_lanes(channels: u16, height: f32) -> Vec<wave::Lane> {
                 top,
                 bottom,
                 center: (top + bottom) * 0.5,
-                amplitude: ((bottom - top) * 0.5 - 12.).max(1.),
+                amplitude: ((bottom - top) * 0.5 - LANE_MARGIN).max(1.),
             }
         })
         .collect()
@@ -1433,14 +1560,14 @@ impl ElementRenderObject for SelectionRender {
     }
     fn render(&mut self) {}
     fn paint(&self, ctx: &mut PaintContext<'_>, origin: Point) -> bool {
+        let palette = ColorPalette::current();
         let range = self.0.selection.0.get().range();
         let size = self.0.size;
         let map = |frame: usize| ((frame as f64 - self.0.start) / self.0.span) as f32 * size.width;
         let left = map(range.start).clamp(0., size.width);
         let right = map(range.end).clamp(0., size.width);
         if right > left {
-            let mut color = ACCENT;
-            color.a = 0.16;
+            let color = palette.text_primary().with_opacity(0.12);
             ctx.fill_rect(
                 Rect::from_xywh(origin.x + left, origin.y, right - left, size.height),
                 color,
@@ -1451,7 +1578,165 @@ impl ElementRenderObject for SelectionRender {
             if x >= 0. && x < size.width {
                 ctx.fill_rect(
                     Rect::from_xywh(origin.x + x, origin.y, 1., size.height),
-                    ACCENT,
+                    palette.text_primary(),
+                );
+            }
+        }
+        true
+    }
+}
+
+/// Thickness of the outline of the waveform.
+const OUTLINE: f32 = 1.2;
+
+/// A tick of the ruler. The major ticks have a label and a line through the
+/// waveform.
+struct RulerMark {
+    x: f32,
+    label: Option<String>,
+}
+
+/// The ticks for a view of `span` frames from `start`, in seconds, or in
+/// samples where single samples are visible.
+fn ruler_marks(start: f64, span: f64, rate: u32, width: f32) -> Vec<RulerMark> {
+    const MINOR: i64 = 5;
+    let samples = span <= 128.;
+    let units = if samples { 1. } else { rate as f64 };
+    let (start, span) = (start / units, span / units);
+    let step = wave::tick_step(span);
+    let step = if samples { step.max(1.) } else { step };
+    let first = (start / step).floor() as i64 * MINOR;
+    (first..=first + 12 * MINOR)
+        .filter_map(|index| {
+            let tick = index as f64 * step / MINOR as f64;
+            let x = ((tick - start) / span) as f32 * width;
+            if x < 0. || x >= width {
+                return None;
+            }
+            let label = (index % MINOR == 0).then(|| {
+                if samples {
+                    format!("{tick:.0}")
+                } else if step < 0.001 {
+                    format!("{tick:.5} s")
+                } else if step < 1. {
+                    format!("{tick:.3} s")
+                } else {
+                    format!("{tick:.1} s")
+                }
+            });
+            Some(RulerMark { x, label })
+        })
+        .collect()
+}
+
+/// A level of the scale, with its distance from the center of a channel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LevelMark {
+    db: i32,
+    offset: f32,
+}
+
+/// The levels that have room beside a channel, from the loudest.
+fn level_marks(amplitude: f32, zoom: f32) -> Vec<LevelMark> {
+    const ROOM: f32 = 14.;
+    let mut marks: Vec<LevelMark> = Vec::new();
+    for db in [0, -6, -12, -18, -24, -30, -36] {
+        let offset = 10f32.powf(db as f32 / 20.) * zoom * amplitude;
+        if offset <= amplitude * 1.01
+            && offset >= ROOM
+            && marks.last().is_none_or(|last| last.offset - offset >= ROOM)
+        {
+            marks.push(LevelMark {
+                db,
+                offset: offset.min(amplitude),
+            });
+        }
+    }
+    marks
+}
+
+/// The decibel scale and the names of the channels beside the waveform.
+#[derive(Clone)]
+struct LevelScale {
+    channels: u16,
+    zoom: f32,
+    height: f32,
+}
+impl View for LevelScale {
+    fn create_element(&self) -> Box<dyn Element> {
+        Box::new(RenderElement::with_view_children_and_updater(
+            self.clone(),
+            |v| LevelScaleRender(v.clone()),
+            |r, v| {
+                r.0 = v.clone();
+                UpdateResult::Updated
+            },
+            |_| vec![],
+        ))
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+struct LevelScaleRender(LevelScale);
+impl ElementRenderObject for LevelScaleRender {
+    fn update_needs_layout(&self) -> bool {
+        true
+    }
+    fn layout(&mut self, _: LayoutConstraints) -> Size {
+        self.size()
+    }
+    fn size(&self) -> Size {
+        Size::new(SCALE, self.0.height)
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+    fn render(&mut self) {}
+    fn paint(&self, ctx: &mut PaintContext<'_>, origin: Point) -> bool {
+        const FONT: f32 = 9.;
+        let palette = ColorPalette::current();
+        let v = &self.0;
+        ctx.fill_rect(
+            Rect::from_xywh(origin.x, origin.y, SCALE, v.height),
+            palette.background_secondary(),
+        );
+        for lane in editor_lanes(v.channels, v.height) {
+            let center = origin.y + lane.center;
+            let name = match (v.channels, lane.channel) {
+                (1, _) => "M",
+                (_, 0) => "L",
+                _ => "R",
+            };
+            ctx.draw_text(
+                Point::new(origin.x + 8., center - 8.),
+                name,
+                palette.text_primary(),
+                12.,
+            );
+            for mark in level_marks(lane.amplitude, v.zoom) {
+                let text = mark.db.to_string().replace('-', "−");
+                let width = text.chars().count() as f32 * FONT * 0.6;
+                for y in [center - mark.offset, center + mark.offset] {
+                    ctx.draw_text(
+                        Point::new(origin.x + SCALE - 7. - width, y - FONT * 0.65),
+                        &text,
+                        palette.text_secondary(),
+                        FONT,
+                    );
+                    ctx.fill_rect(
+                        Rect::from_xywh(origin.x + SCALE - 4., y, 4., 1.),
+                        palette.divider(),
+                    );
+                }
+            }
+            if lane.channel > 0 {
+                ctx.fill_rect(
+                    Rect::from_xywh(origin.x, origin.y + lane.top, SCALE, 1.),
+                    palette.divider(),
                 );
             }
         }
@@ -1507,43 +1792,26 @@ impl ElementRenderObject for EditorRulerRender {
     }
     fn render(&mut self) {}
     fn paint(&self, ctx: &mut PaintContext<'_>, origin: Point) -> bool {
+        let palette = ColorPalette::current();
         let v = &self.0;
-        ctx.fill_rect(Rect::from_xywh(origin.x, origin.y, v.width, RULER), PANEL);
-        let sample_mode = v.span <= 128.;
-        let units = if sample_mode { 1. } else { v.rate as f64 };
-        let span = v.span / units;
-        let step = if sample_mode {
-            wave::tick_step(span).max(1.)
-        } else {
-            wave::tick_step(span)
-        };
-        let start = v.start / units;
-        let first = (start / step).floor() as i64;
-        for index in first..=first + 12 {
-            let tick = index as f64 * step;
-            let x = ((tick - start) / span) as f32 * v.width;
-            if x < 0. || x >= v.width {
-                continue;
-            }
+        ctx.fill_rect(
+            Rect::from_xywh(origin.x, origin.y, v.width, RULER),
+            palette.background_secondary(),
+        );
+        for mark in ruler_marks(v.start, v.span, v.rate, v.width) {
+            let height = if mark.label.is_some() { 8. } else { 4. };
             ctx.fill_rect(
-                Rect::from_xywh(origin.x + x, origin.y + RULER - 5., 1., 5.),
-                MUTED,
+                Rect::from_xywh(origin.x + mark.x, origin.y + RULER - height, 1., height),
+                palette
+                    .text_secondary()
+                    .with_opacity(if mark.label.is_some() { 1. } else { 0.5 }),
             );
-            let text = if sample_mode {
-                format!("{tick:.0}")
-            } else if step < 0.001 {
-                format!("{tick:.5}s")
-            } else if step < 1. {
-                format!("{tick:.3}s")
-            } else {
-                format!("{tick:.1}s")
-            };
-            if x + 58. < v.width {
+            if let Some(text) = mark.label.filter(|_| mark.x + 58. < v.width) {
                 ctx.draw_text(
-                    Point::new(origin.x + x + 3., origin.y + 3.),
+                    Point::new(origin.x + mark.x + 4., origin.y + 4.),
                     &text,
-                    MUTED,
-                    9.,
+                    palette.text_secondary(),
+                    11.,
                 );
             }
         }
@@ -1553,11 +1821,11 @@ impl ElementRenderObject for EditorRulerRender {
         if cursor >= 0. && cursor <= v.width {
             ctx.fill_rect(
                 Rect::from_xywh(origin.x + cursor - 3., origin.y + RULER - 9., 6., 4.),
-                TEXT,
+                palette.primary(),
             );
             ctx.fill_rect(
                 Rect::from_xywh(origin.x + cursor - 0.75, origin.y + RULER - 5., 1.5, 5.),
-                TEXT,
+                palette.primary(),
             );
         }
         true
@@ -1644,22 +1912,23 @@ impl ElementRenderObject for FadeEnvelopeRender {
     }
     fn render(&mut self) {}
     fn paint(&self, context: &mut PaintContext<'_>, origin: Point) -> bool {
+        let palette = ColorPalette::current();
         let v = &self.0;
         let mut clip = v.clip.clone();
         if let Some((fade_in, fade_out)) = v.preview.0.get() {
             let _ = clip.set_fades(fade_in, fade_out);
         }
         let map = |at: usize| ((at as f64 - v.start) / v.span) as f32 * v.size.width;
-        let mut color = GOLD;
+        let mut color = palette.warning();
         color.a = 0.75;
         if clip.edit.fade_in > 0 || clip.edit.fade_out > 0 {
             for lane in editor_lanes(clip.source_channels, v.size.height) {
-                let height = (lane.bottom - lane.top - 24.).max(1.);
+                let height = (lane.bottom - lane.top - 2. * LANE_MARGIN).max(1.);
                 let mut previous = None;
                 for x in (0..v.size.width.ceil() as usize).step_by(3) {
                     let at = v.start + x as f64 / v.size.width as f64 * v.span;
                     let gain = (clip.amplitude_at(at) / clip.edit.gain_linear()).clamp(0., 1.);
-                    let y = origin.y + lane.top + 12. + (1. - gain) * height;
+                    let y = origin.y + lane.top + LANE_MARGIN + (1. - gain) * height;
                     if let Some((px, py)) = previous {
                         context.draw_line(
                             Point::new(px, py),
@@ -1679,10 +1948,9 @@ impl ElementRenderObject for FadeEnvelopeRender {
             let x = map(at);
             if x >= 0. && x <= v.size.width {
                 let x = x.clamp(5., v.size.width - 5.);
-                context.fill_rect(
-                    Rect::from_xywh(origin.x + x - 4., origin.y + 3., 8., 8.),
-                    color,
-                );
+                let center = Point::new(origin.x + x, origin.y + 7.);
+                context.fill_circle(center, 5., palette.warning());
+                context.fill_circle(center, 2.5, palette.background());
             }
         }
         true
@@ -1734,6 +2002,7 @@ impl ElementRenderObject for EditorScrollbarRender {
     }
     fn render(&mut self) {}
     fn paint(&self, context: &mut PaintContext<'_>, origin: Point) -> bool {
+        let palette = ColorPalette::current();
         let e = &self.0.daw.region_editor;
         let width = self.0.width;
         let thumb = (e.span.get() / self.0.frames.max(1) as f64 * width as f64)
@@ -1744,10 +2013,15 @@ impl ElementRenderObject for EditorScrollbarRender {
         } else {
             0.
         };
-        context.fill_rect(Rect::from_xywh(origin.x, origin.y + 11., width, 6.), LINE);
-        context.fill_rect(
-            Rect::from_xywh(origin.x + left, origin.y + 9., thumb, 10.),
-            MUTED,
+        context.fill_rounded_rect(
+            Rect::from_xywh(origin.x, origin.y + 11., width, 6.),
+            3.,
+            palette.text_primary().with_opacity(0.06),
+        );
+        context.fill_rounded_rect(
+            Rect::from_xywh(origin.x + left, origin.y + 11., thumb, 6.),
+            3.,
+            palette.text_primary().with_opacity(0.3),
         );
         true
     }

@@ -1,19 +1,19 @@
 mod animation;
-mod counter;
-mod fader;
-mod insert_slot;
-mod knob;
 mod meter;
 mod native_editor;
 mod profiling;
-mod ruler;
-mod send_knob;
-mod send_slot;
+mod scale;
 #[cfg(test)]
 mod tests;
+mod theme;
 mod timeline;
+#[cfg(target_os = "macos")]
+mod title_bar;
 mod ui;
+#[cfg(test)]
+mod ui_tests;
 mod wave;
+mod widgets;
 mod workbench;
 use resonara_core::{BusId, BusKind};
 use routing::{RoutingMenu, RoutingTarget};
@@ -43,16 +43,21 @@ use std::{
 use tests::TestAudio as Audio;
 use ui::*;
 macro_rules! row { ($($v:expr),* $(,)?) => { HStack::new(Children(vec![$(Box::new($v) as Box<dyn View>),*])) }; }
-mod channel_strip;
+mod arrange;
+mod commands;
+mod dialogs;
 mod insert_editor;
 mod inspector;
 mod lower_panel;
+mod mixer;
+mod rack;
 mod region_audio_edits;
 mod region_editor;
 mod region_editor_menu;
 mod region_processing;
 mod routing;
 mod send_editor;
+mod shell;
 
 #[derive(Clone)]
 struct Snapshot {
@@ -172,9 +177,8 @@ struct Daw {
     menu_choice: State<usize>,
     routing_menu: State<Option<RoutingMenu>>,
     routing_value: State<String>,
-    insert_focus: Rc<RefCell<std::collections::HashMap<(RoutingTarget, usize), State<bool>>>>,
     plugin_fields: Rc<RefCell<Vec<(u32, State<String>)>>>,
-    plugin_knobs: Rc<RefCell<Vec<(u32, knob::PanKnob)>>>,
+    plugin_knobs: Rc<RefCell<Vec<(u32, widgets::knob::ParameterRange)>>>,
     plugin_catalog: Rc<RefCell<resonara_core::plugins::ClapCatalog>>,
     native_editor: Rc<RefCell<Option<(RoutingTarget, usize, resonara_core::plugins::ClapEditor)>>>,
     native_edit_group: Rc<Cell<bool>>,
@@ -190,7 +194,6 @@ struct Daw {
     track_name: State<String>,
     master: State<f32>,
     master_dragging: State<bool>,
-    master_focus: State<bool>,
     master_peak: State<meter::StereoMeter>,
     master_meter: State<String>,
     dialog: State<Dialog>,
@@ -222,6 +225,23 @@ struct Daw {
     last_playhead: Rc<Cell<Instant>>,
     last_frame: Rc<Cell<u64>>,
     profiler: Rc<RefCell<profiling::Profiler>>,
+    ticker: Rc<RefCell<Option<scarlet_ui::TimerHandle>>>,
+    /// The colors of the timeline in the palette of the window, and whether
+    /// they changed since the waveforms were drawn.
+    wave_colors: Rc<Cell<wave::WaveColors>>,
+    wave_colors_changed: Rc<Cell<bool>>,
+    toasts: State<Vec<Toast>>,
+    /// Dropped files that wait for the one before them.
+    imports: Rc<RefCell<std::collections::VecDeque<PathBuf>>>,
+    /// Whether files are held over the arrangement.
+    files_over: State<bool>,
+    /// The track that a dragged one would be moved to.
+    track_over: State<Option<usize>>,
+    plugin_query: State<String>,
+    /// Set by a press on the header, for the window to be moved.
+    move_window: Rc<Cell<bool>>,
+    file_menu: State<bool>,
+    format_menu: State<bool>,
 }
 fn state<T: 'static>(id: u64, value: T) -> State<T> {
     State::new(StateId::new(id as u32), value)
@@ -267,7 +287,6 @@ impl Daw {
             menu_choice: state(33, 0),
             routing_menu: state(37, None),
             routing_value: state(38, String::new()),
-            insert_focus: Rc::new(RefCell::new(std::collections::HashMap::new())),
             plugin_fields: Rc::new(RefCell::new(vec![])),
             plugin_knobs: Rc::new(RefCell::new(vec![])),
             plugin_catalog: Rc::new(RefCell::new(Default::default())),
@@ -284,7 +303,6 @@ impl Daw {
             track_name: state(8, String::new()),
             master: state(9, master),
             master_dragging: state(10, false),
-            master_focus: state(24, false),
             master_peak: state(25, meter::StereoMeter::default()),
             master_meter: state(28, meter::StereoMeter::default().summary()),
             dialog: state(11, Dialog::None),
@@ -316,6 +334,17 @@ impl Daw {
             last_playhead: Rc::new(Cell::new(Instant::now())),
             last_frame: Rc::new(Cell::new(0)),
             profiler: Rc::new(RefCell::new(profiling::Profiler::from_env())),
+            ticker: Rc::new(RefCell::new(None)),
+            wave_colors: Rc::new(Cell::new(wave::WaveColors::default())),
+            wave_colors_changed: Rc::new(Cell::new(false)),
+            toasts: state(43, vec![]),
+            imports: Rc::default(),
+            files_over: state(44, false),
+            track_over: state(45, None),
+            plugin_query: state(46, String::new()),
+            move_window: Rc::default(),
+            file_menu: state(47, false),
+            format_menu: state(48, false),
         };
         s.refresh(true);
         s
@@ -378,7 +407,7 @@ impl Daw {
             .ok()
             .filter(|v| v.is_finite() && (20.0..=400.0).contains(v));
         let Some(tempo) = parsed else {
-            self.status.set("Enter a BPM between 20 and 400".into());
+            self.fail("Enter a BPM between 20 and 400");
             self.tempo_input
                 .set(format!("{}", self.model.borrow().project.tempo));
             return;
@@ -415,16 +444,11 @@ impl Daw {
                     .set(format!("{}/{}", meter.numerator, meter.denominator));
             }
         } else {
-            self.status
-                .set("Meter: 1–32 beats, denominator 1, 2, 4, 8, 16 or 32".into());
+            self.fail("Meter: 1–32 beats, denominator 1, 2, 4, 8, 16 or 32");
             let meter = self.model.borrow().project.time_signature;
             self.signature_input
                 .set(format!("{}/{}", meter.numerator, meter.denominator));
         }
-    }
-    fn cycle_time_format(&self) {
-        self.time_format.set(self.time_format.get().next());
-        self.refresh(true);
     }
     fn refresh(&self, waveforms: bool) {
         let mut m = self.model.borrow_mut();
@@ -460,7 +484,7 @@ impl Daw {
             m.channels[i].gain.set(m.project.tracks[i].gain);
             m.channels[i]
                 .gain_normalized
-                .set(fader::gain_to_fraction(m.project.tracks[i].gain));
+                .set(scale::gain_to_fraction(m.project.tracks[i].gain));
             m.channels[i].pan.set(m.project.tracks[i].pan);
         }
         Self::refresh_bus_channels(&mut m);
@@ -468,7 +492,7 @@ impl Daw {
             if self.profiler.borrow().active() {
                 self.profiler.borrow_mut().waveform_refreshes += 1;
             }
-            let width = (self.arrangement_size.get().width - HEADER).max(200.);
+            let width = self.timeline_width();
             let start = self.view_start.get();
             let span = self.view_span.get();
             let Model {
@@ -486,7 +510,7 @@ impl Daw {
                     i,
                     if i == *selected { *clip } else { None },
                     width,
-                    ROW,
+                    theme::ROW,
                     start,
                     span,
                     self.time_format.get().step(
@@ -499,6 +523,7 @@ impl Daw {
                     peaks,
                     channels[i].mesh.handle(),
                     self.last_frame.get().wrapping_add(1),
+                    &self.wave_colors.get(),
                 );
             }
         }
@@ -529,20 +554,21 @@ impl Daw {
     }
     fn update_frames(&self) {
         let m = self.model.borrow();
-        let width = (self.arrangement_size.get().width - HEADER).max(200.);
+        let width = self.timeline_width();
         let rev = self.last_frame.get().wrapping_add(1);
         self.last_frame.set(rev);
         for (i, c) in m.channels.iter().enumerate() {
             c.frame.set(wave::frame(
                 c.mesh.clone(),
                 width,
-                ROW,
+                theme::ROW,
                 self.view_start.get(),
                 self.view_span.get(),
                 -1.,
                 i == m.selected,
                 rev,
                 c.playhead_mesh,
+                &self.wave_colors.get(),
             ));
         }
     }
@@ -608,6 +634,7 @@ impl Daw {
                 )
             });
         let before = Self::snapshot(&m);
+        let mut failed = None;
         match f(&mut m).and_then(|()| Self::sync_audio(&mut m)) {
             Ok(()) => {
                 Self::history(&mut m, before, label);
@@ -615,7 +642,7 @@ impl Daw {
             }
             Err(e) => {
                 Self::restore(&mut m, before);
-                self.status.set(format!("Could not {label}: {e}"));
+                failed = Some(format!("Could not {label}: {e}"));
             }
         }
         let invalidate_editor = editor_insert.is_some_and(|(target, slot, previous)| {
@@ -632,6 +659,11 @@ impl Daw {
             self.native_editor.borrow_mut().take();
         }
         self.refresh(true);
+        if let Some(message) = failed {
+            self.fail(message);
+        } else if label.starts_with("Delete") || label.starts_with("Remove") {
+            self.offer_undo(label);
+        }
     }
     fn sync_audio(m: &mut Model) -> Result<()> {
         if let Some(audio) = m.audio.as_mut().or(m.retired_audio.as_mut()) {
@@ -680,8 +712,8 @@ impl Daw {
                 } else {
                     m.undo.push(item);
                 }
-                self.status.set(format!("Could not restore edit: {error}"));
                 drop(m);
+                self.fail(format!("Could not restore edit: {error}"));
                 self.refresh(true);
                 return;
             }
@@ -704,7 +736,6 @@ impl Daw {
         self.refresh(true);
     }
     fn choose(&self, index: usize, clip: Option<usize>) {
-        self.insert_focus.borrow_mut().clear();
         self.routing_menu.set(None);
         self.finish_mix();
         let mut m = self.model.borrow_mut();
@@ -724,7 +755,7 @@ impl Daw {
         self.choose(i, None);
     }
     fn mix_normalized(&self, index: usize, position: f32) {
-        self.mix(index, Some(fader::gain_from_fraction(position)), None, None);
+        self.mix(index, Some(scale::gain_from_fraction(position)), None, None);
     }
     fn mix(&self, index: usize, gain: Option<f32>, pan: Option<f32>, toggle: Option<bool>) {
         let mut m = self.model.borrow_mut();
@@ -813,6 +844,11 @@ impl Daw {
                     a.device
                 )
             });
+            if missing > 0 {
+                self.warn(format!(
+                    "{missing} CLAP insert(s) are not installed and are bypassed"
+                ));
+            }
             m.audio = Some(a);
             self.playhead
                 .set(start as f64 / m.project.sample_rate as f64);
@@ -820,7 +856,7 @@ impl Daw {
             Ok(())
         });
         if let Err(e) = result {
-            self.status.set(format!("Playback unavailable: {e}"));
+            self.fail(format!("Playback unavailable: {e}"));
         }
         if self.model.borrow().audio.is_some() {
             self.animate_playhead(self.playhead.get());
@@ -839,7 +875,7 @@ impl Daw {
         timeline::snap_grid(
             self.time_format.get(),
             self.view_span.get(),
-            (self.arrangement_size.get().width - HEADER).max(200.),
+            self.timeline_width(),
             project.tempo,
             project.sample_rate,
             project.time_signature,
@@ -1009,7 +1045,7 @@ impl Daw {
         let at = match self.seconds(&self.cursor.get()) {
             Ok(v) => v,
             Err(e) => {
-                self.status.set(e.to_string());
+                self.fail(e.to_string());
                 return;
             }
         };
@@ -1024,7 +1060,7 @@ impl Daw {
     }
     fn duplicate(&self) {
         if self.model.borrow().selected_bus.is_some() {
-            self.status.set("Select an audio track to duplicate".into());
+            self.fail("Select an audio track to duplicate");
             return;
         }
         self.edit("Duplicate track", |m| {
@@ -1091,7 +1127,7 @@ impl Daw {
                 m.clip = None;
                 Ok(())
             }),
-            Err(e) => self.status.set(e.to_string()),
+            Err(e) => self.fail(e.to_string()),
         }
     }
     fn zoom(&self, factor: f64) {
@@ -1114,213 +1150,190 @@ impl Daw {
         drop(m);
         self.refresh(true);
     }
-    fn timeline_event(&self, index: usize, e: &Event) -> bool {
+    /// The width of the timeline beside the track headers.
+    fn timeline_width(&self) -> f32 {
+        (self.arrangement_size.get().width - theme::HEADER).max(200.)
+    }
+    /// Scroll the timeline by a sideways wheel distance in pixels.
+    fn scroll_wheel(&self, dx: f32) {
+        let width = self.timeline_width();
+        self.scroll_timeline(-dx as f64 / width as f64 * self.view_span.get());
+    }
+    /// A press on the timeline of a track: select, seek, split or begin a drag.
+    fn clip_press(&self, index: usize, x: f32, clicks: u32) -> bool {
         if self.busy() {
             return true;
         }
-        let width = (self.arrangement_size.get().width - HEADER).max(200.);
+        let width = self.timeline_width();
         let seconds =
             |x: f32| self.view_start.get() + x as f64 / width as f64 * self.view_span.get();
-        match e {
-            Event::Mouse(MouseEvent::ButtonPressed {
-                button: MouseButton::Left,
-                x,
-                ..
-            }) => {
-                self.finish_mix();
-                self.focus.set(true);
-                let at = seconds(*x as f32).max(0.);
-                let mut m = self.model.borrow_mut();
-                if index >= m.project.tracks.len() {
-                    return false;
-                }
-                let rate = m.project.sample_rate;
-                let was_playing = m.audio.is_some();
-                let frame = (at * rate as f64) as u64;
-                let hit = m.project.tracks[index]
-                    .clips
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .find(|(_, c)| frame >= c.start && frame <= c.start + c.frames as u64)
-                    .map(|(i, _)| i);
-                m.selected = index;
-                m.selected_bus = None;
-                self.routing_menu.set(None);
-                m.clip = hit;
-                if matches!(
-                    e,
-                    Event::Mouse(MouseEvent::ButtonPressed {
-                        click_count: 2..,
-                        ..
-                    })
-                ) && hit.is_some()
-                {
-                    m.drag = None;
-                    drop(m);
-                    self.open_editor_panel();
-                    self.refresh(true);
-                    return true;
-                }
-                if let Some(ci) = hit {
-                    let c = m.project.tracks[index].clips[ci].clone();
-                    let start = (c.start as f64 / rate as f64 - self.view_start.get())
-                        / self.view_span.get()
-                        * width as f64;
-                    let end = ((c.start + c.frames as u64) as f64 / rate as f64
-                        - self.view_start.get())
-                        / self.view_span.get()
-                        * width as f64;
-                    let mode = if (*x as f64 - start).abs() < 7. {
-                        DragMode::Left
-                    } else if (*x as f64 - end).abs() < 7. {
-                        DragMode::Right
-                    } else {
-                        DragMode::Move
-                    };
-                    let before = Self::snapshot(&m);
-                    m.drag = Some(Drag {
-                        track: index,
-                        clip: ci,
-                        x: *x as f32,
-                        original: c,
-                        before,
-                        mode,
-                        moved: false,
-                    });
-                }
-                drop(m);
-                // Selecting/dragging a region preserves transport. A click in
-                // empty space (or the scissors tool) explicitly seeks instead.
-                if !was_playing || hit.is_none() || self.tool.get() == 1 {
-                    self.seek(self.snap_position(at));
-                }
-                if self.tool.get() == 1 && hit.is_some() {
-                    self.model.borrow_mut().drag = None;
-                    self.split();
-                } else {
-                    self.refresh(true);
-                }
-                true
-            }
-            Event::Mouse(MouseEvent::Moved { x, .. }) => {
-                let mut m = self.model.borrow_mut();
-                let Some(mut drag) = m.drag.take() else {
-                    return false;
-                };
-                if (*x as f32 - drag.x).abs() < 3. && !drag.moved {
-                    m.drag = Some(drag);
-                    return true;
-                }
-                drag.moved = true;
-                let rate = m.project.sample_rate;
-                let delta = (*x as f32 - drag.x) as f64 / width as f64 * self.view_span.get();
-                let grid = self.snap_grid_for(&m.project);
-                let quantize = |s: f64| {
-                    if self.snap.get() {
-                        grid.position(s)
-                    } else {
-                        (s * rate as f64).round() / rate as f64
-                    }
-                };
-                let c = &mut m.project.tracks[drag.track].clips[drag.clip];
-                *c = drag.original.clone();
-                match drag.mode {
-                    DragMode::Move => {
-                        c.start = (quantize(c.start as f64 / rate as f64 + delta).max(0.)
-                            * rate as f64)
-                            .round() as u64
-                    }
-                    DragMode::Left => {
-                        let wanted = (quantize(c.start as f64 / rate as f64 + delta) * rate as f64)
-                            .round() as i64;
-                        let available = if c.edit.reversed {
-                            c.samples.len() - c.source_offset - c.frames
-                        } else {
-                            c.source_offset
-                        };
-                        let diff = (wanted - c.start as i64).clamp(
-                            -(available as i64).min(c.start as i64),
-                            c.frames.saturating_sub(1) as i64,
-                        );
-                        if let Err(error) = c.resize_relative(diff, c.frames as i64) {
-                            self.status.set(format!("Could not trim region: {error}"));
-                        }
-                    }
-                    DragMode::Right => {
-                        let wanted =
-                            (quantize((c.start + c.frames as u64) as f64 / rate as f64 + delta)
-                                * rate as f64)
-                                .round() as i64;
-                        let maximum = if c.edit.reversed {
-                            c.source_offset + c.frames
-                        } else {
-                            c.samples.len() - c.source_offset
-                        };
-                        let length = (wanted - c.start as i64).clamp(1, maximum as i64);
-                        if let Err(error) = c.resize_relative(0, length) {
-                            self.status.set(format!("Could not trim region: {error}"));
-                        }
-                    }
-                }
-                self.status.set(format!(
-                    "{} region · {:.3}s → {:.3}s",
-                    match drag.mode {
-                        DragMode::Move => "Move",
-                        _ => "Trim",
-                    },
-                    c.start as f64 / rate as f64,
-                    (c.start + c.frames as u64) as f64 / rate as f64
-                ));
-                m.drag = Some(drag);
-                drop(m);
-                self.refresh(true);
-                true
-            }
-            Event::Mouse(MouseEvent::ButtonReleased {
-                button: MouseButton::Left,
-                ..
-            }) => {
-                let mut m = self.model.borrow_mut();
-                if let Some(d) = m.drag.take() {
-                    if d.moved {
-                        match Self::sync_audio(&mut m) {
-                            Ok(()) => Self::history(
-                                &mut m,
-                                d.before,
-                                if d.mode == DragMode::Move {
-                                    "Move region"
-                                } else {
-                                    "Trim region"
-                                },
-                            ),
-                            Err(error) => {
-                                Self::restore(&mut m, d.before);
-                                self.status.set(format!("Could not edit region: {error}"));
-                            }
-                        }
-                    }
-                }
-                drop(m);
-                self.refresh(true);
-                true
-            }
-            Event::Mouse(MouseEvent::ButtonCancelled { .. }) => {
-                self.cancel_drag();
-                true
-            }
-            Event::Mouse(MouseEvent::Wheel { delta_x, .. }) if *delta_x != 0 => {
-                self.suspend_follow();
-                self.view_start.set(
-                    (self.view_start.get()
-                        - *delta_x as f64 * 0.25 / width as f64 * self.view_span.get())
-                    .max(0.),
-                );
-                self.refresh(true);
-                true
-            }
-            _ => false,
+        self.finish_mix();
+        self.focus.set(true);
+        let at = seconds(x).max(0.);
+        let mut m = self.model.borrow_mut();
+        if index >= m.project.tracks.len() {
+            return false;
         }
+        let rate = m.project.sample_rate;
+        let was_playing = m.audio.is_some();
+        let frame = (at * rate as f64) as u64;
+        let hit = m.project.tracks[index]
+            .clips
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, c)| frame >= c.start && frame <= c.start + c.frames as u64)
+            .map(|(i, _)| i);
+        m.selected = index;
+        m.selected_bus = None;
+        self.routing_menu.set(None);
+        m.clip = hit;
+        if clicks >= 2 && hit.is_some() {
+            m.drag = None;
+            drop(m);
+            self.open_editor_panel();
+            self.refresh(true);
+            return true;
+        }
+        if let Some(ci) = hit {
+            let c = m.project.tracks[index].clips[ci].clone();
+            let start = (c.start as f64 / rate as f64 - self.view_start.get())
+                / self.view_span.get()
+                * width as f64;
+            let end = ((c.start + c.frames as u64) as f64 / rate as f64 - self.view_start.get())
+                / self.view_span.get()
+                * width as f64;
+            let mode = if (x as f64 - start).abs() < 7. {
+                DragMode::Left
+            } else if (x as f64 - end).abs() < 7. {
+                DragMode::Right
+            } else {
+                DragMode::Move
+            };
+            let before = Self::snapshot(&m);
+            m.drag = Some(Drag {
+                track: index,
+                clip: ci,
+                x,
+                original: c,
+                before,
+                mode,
+                moved: false,
+            });
+        }
+        drop(m);
+        // Selecting/dragging a region preserves transport. A click in
+        // empty space (or the scissors tool) explicitly seeks instead.
+        if !was_playing || hit.is_none() || self.tool.get() == 1 {
+            self.seek(self.snap_position(at));
+        }
+        if self.tool.get() == 1 && hit.is_some() {
+            self.model.borrow_mut().drag = None;
+            self.split();
+        } else {
+            self.refresh(true);
+        }
+        true
+    }
+    /// The pointer moved during a press on the timeline.
+    fn clip_drag(&self, x: f32) -> bool {
+        let width = self.timeline_width();
+        let mut m = self.model.borrow_mut();
+        let Some(mut drag) = m.drag.take() else {
+            return false;
+        };
+        if (x - drag.x).abs() < 3. && !drag.moved {
+            m.drag = Some(drag);
+            return true;
+        }
+        drag.moved = true;
+        let rate = m.project.sample_rate;
+        let delta = (x - drag.x) as f64 / width as f64 * self.view_span.get();
+        let grid = self.snap_grid_for(&m.project);
+        let quantize = |s: f64| {
+            if self.snap.get() {
+                grid.position(s)
+            } else {
+                (s * rate as f64).round() / rate as f64
+            }
+        };
+        let c = &mut m.project.tracks[drag.track].clips[drag.clip];
+        *c = drag.original.clone();
+        match drag.mode {
+            DragMode::Move => {
+                c.start = (quantize(c.start as f64 / rate as f64 + delta).max(0.) * rate as f64)
+                    .round() as u64
+            }
+            DragMode::Left => {
+                let wanted =
+                    (quantize(c.start as f64 / rate as f64 + delta) * rate as f64).round() as i64;
+                let available = if c.edit.reversed {
+                    c.samples.len() - c.source_offset - c.frames
+                } else {
+                    c.source_offset
+                };
+                let diff = (wanted - c.start as i64).clamp(
+                    -(available as i64).min(c.start as i64),
+                    c.frames.saturating_sub(1) as i64,
+                );
+                if let Err(error) = c.resize_relative(diff, c.frames as i64) {
+                    self.fail(format!("Could not trim region: {error}"));
+                }
+            }
+            DragMode::Right => {
+                let wanted = (quantize((c.start + c.frames as u64) as f64 / rate as f64 + delta)
+                    * rate as f64)
+                    .round() as i64;
+                let maximum = if c.edit.reversed {
+                    c.source_offset + c.frames
+                } else {
+                    c.samples.len() - c.source_offset
+                };
+                let length = (wanted - c.start as i64).clamp(1, maximum as i64);
+                if let Err(error) = c.resize_relative(0, length) {
+                    self.fail(format!("Could not trim region: {error}"));
+                }
+            }
+        }
+        self.status.set(format!(
+            "{} region · {:.3}s → {:.3}s",
+            match drag.mode {
+                DragMode::Move => "Move",
+                _ => "Trim",
+            },
+            c.start as f64 / rate as f64,
+            (c.start + c.frames as u64) as f64 / rate as f64
+        ));
+        m.drag = Some(drag);
+        drop(m);
+        self.refresh(true);
+        true
+    }
+    /// The press on the timeline ended: commit what the drag changed.
+    fn clip_release(&self) -> bool {
+        let mut m = self.model.borrow_mut();
+        if let Some(d) = m.drag.take() {
+            if d.moved {
+                match Self::sync_audio(&mut m) {
+                    Ok(()) => Self::history(
+                        &mut m,
+                        d.before,
+                        if d.mode == DragMode::Move {
+                            "Move region"
+                        } else {
+                            "Trim region"
+                        },
+                    ),
+                    Err(error) => {
+                        Self::restore(&mut m, d.before);
+                        self.fail(format!("Could not edit region: {error}"));
+                    }
+                }
+            }
+        }
+        drop(m);
+        self.refresh(true);
+        true
     }
     fn cancel_drag(&self) {
         let mut m = self.model.borrow_mut();
@@ -1477,7 +1490,7 @@ impl Daw {
         self.close_after_save.set(false);
         self.open_after_save.set(false);
         self.dialog_error.set(message.clone());
-        self.status.set(message);
+        self.fail(message);
     }
     fn read_directory(&self) {
         let folder = PathBuf::from(self.path.get());
@@ -1663,16 +1676,15 @@ impl Daw {
                     m.current_path = Some(out.path.clone());
                     m.saved_version = out.version;
                 }
-                self.status.set(format!(
-                    "{} · {}",
-                    match out.action {
-                        FileAction::Import => "Audio imported",
-                        FileAction::Open => "Project opened",
-                        FileAction::Save => "Project saved",
-                        FileAction::Export => "Stereo 32-bit float WAV exported",
-                    },
-                    out.path.display()
-                ));
+                let done = match out.action {
+                    FileAction::Import => "Audio imported",
+                    FileAction::Open => "Project opened",
+                    FileAction::Save => "Project saved",
+                    FileAction::Export => "Stereo 32-bit float WAV exported",
+                };
+                self.status.set(format!("{done} · {}", out.path.display()));
+                let name = out.path.file_name().unwrap_or_default();
+                self.succeed(format!("{done} · {}", name.to_string_lossy()));
                 if out.action == FileAction::Save && self.close_after_save.replace(false) {
                     scarlet_ui::dismiss_window("resonara");
                 }
@@ -1680,7 +1692,7 @@ impl Daw {
             Err(e) => {
                 self.close_after_save.set(false);
                 self.open_after_save.set(false);
-                self.status.set(format!("File operation failed: {e}"));
+                self.fail(format!("File operation failed: {e}"));
                 self.dialog_error.set(e);
             }
         }
@@ -1698,6 +1710,8 @@ impl Daw {
         }
         if open_next {
             self.open_dialog(FileAction::Open);
+        } else {
+            self.import_next();
         }
     }
     fn save(&self) {
@@ -1830,493 +1844,6 @@ impl Daw {
         };
         true
     }
-    fn button(&self, text: &str, help: &'static str, action: impl Fn(Self) + 'static) -> AnyView {
-        let s = self.clone();
-        let h = self.clone();
-        AnyView::new(
-            ui::button(text)
-                .on_click(move || action(s.clone()))
-                .on_hover(move || h.status.set(help.into())),
-        )
-    }
-    fn icon(
-        &self,
-        icon: Icon,
-        help: &'static str,
-        active: bool,
-        action: impl Fn(Self) + 'static,
-    ) -> AnyView {
-        let s = self.clone();
-        let h = self.clone();
-        AnyView::new(
-            Button::icon_only(icon)
-                .icon_size(IconSize::Small)
-                .padding(7.)
-                .background_color(if active { ACCENT } else { RAISED })
-                .icon_color(if active { BG } else { TEXT })
-                .border_color(LINE)
-                .on_click(move || action(s.clone()))
-                .on_hover(move || h.status.set(help.into())),
-        )
-    }
-    fn track_row(&self, index: usize) -> AnyView {
-        let m = self.model.borrow();
-        let Some(t) = m.project.tracks.get(index) else {
-            return AnyView::new(label(""));
-        };
-        let c = &m.channels[index];
-        let selected = index == m.selected;
-        let width = (self.arrangement_size.get().width - HEADER).max(200.);
-        let select = self.clone();
-        let gain = self.clone();
-        let mute = self.clone();
-        let solo = self.clone();
-        let event = self.clone();
-        let mut overlays: Vec<Box<dyn View>> = vec![
-            Box::new(SgfxCanvas::from_state(
-                c.canvas,
-                width,
-                ROW,
-                c.frame.clone(),
-            )),
-            Box::new(animation::Playhead::new(
-                self.playhead.clone(),
-                self.view_start.get(),
-                self.view_span.get(),
-                Size::new(width, ROW),
-            )),
-        ];
-        for (ci, clip) in t.clips.iter().enumerate() {
-            let Some(projection) = wave::project_clip(
-                clip,
-                width,
-                self.view_start.get(),
-                self.view_span.get(),
-                m.project.sample_rate,
-            ) else {
-                continue;
-            };
-            let visible = (projection.right - projection.left - 12.).max(0.);
-            if visible > 40. {
-                overlays.push(Box::new(
-                    label(t.name.clone())
-                        .font_size(11.)
-                        .color(if selected && m.clip == Some(ci) {
-                            BG
-                        } else {
-                            TEXT
-                        })
-                        .frame(visible, 18.)
-                        .clip()
-                        .alignment(Alignment::TopLeading)
-                        .padding_insets(EdgeInsets::new(projection.left + 6., 7., 0., 0.)),
-                ));
-            }
-            if clip.source_channels == 2 && visible > 24. {
-                for lane in wave::lanes(clip.source_channels, ROW) {
-                    overlays.push(Box::new(
-                        Text::new(if lane.channel == 0 { "L" } else { "R" })
-                            .font_size(8.)
-                            .color(TEXT)
-                            .alignment(Alignment::Center)
-                            .frame(8., 10.)
-                            .padding_insets(EdgeInsets::new(
-                                projection.left + 4.,
-                                lane.top,
-                                0.,
-                                0.,
-                            )),
-                    ));
-                }
-            }
-        }
-        let source_kind = if t.clips.is_empty() {
-            "AUDIO"
-        } else if t.clips.iter().all(|c| c.source_channels == 1) {
-            "MONO"
-        } else if t.clips.iter().all(|c| c.source_channels == 2) {
-            "STEREO"
-        } else {
-            "MIXED"
-        };
-        AnyView::new(row!{
-            TrackArea(AnyView::new(row!{Rectangle::new().fill(ui::color(index)).frame(3.,ROW),vstack!{
-                row!{caption(format!("{:02}",index+1)),ui::name_label(&t.name,22,12.,self.status.clone()).frame_width(135.)}.spacing(6.),
-                row!{ui::button("M").background_color(if t.mute{GOLD}else{RAISED}).text_color(if t.mute{BG}else{TEXT}).on_click(move||mute.mix(index,None,None,Some(false))).frame(27.,24.),ui::button("S").background_color(if t.solo{GOLD}else{RAISED}).text_color(if t.solo{BG}else{TEXT}).on_click(move||solo.mix(index,None,None,Some(true))).frame(27.,24.),Slider::new(c.gain_normalized.clone()).min(0.).max(1.).dragging_state(c.dragging_gain.clone()).on_change(move|v|gain.mix_normalized(index,v)).frame_width(98.)}.spacing(5.),
-                row!{caption(ui::db(t.gain)),Spacer::new(),caption(source_kind)}
-            }.spacing(4.).padding(8.).frame(HEADER-3.,ROW)}.spacing(0.).background(if selected{RAISED}else{PANEL}).on_click(move||select.choose(index,None))),Some(index)),
-            ZStack::new(Children(overlays)).alignment(Alignment::TopLeading).frame(width,ROW).clip().on_event(move|e|event.timeline_event(index,e))
-        }.spacing(0.).frame(HEADER+width,ROW))
-    }
-    fn ruler(&self) -> AnyView {
-        let width = (self.arrangement_size.get().width - HEADER).max(200.);
-        let start = self.view_start.get();
-        let span = self.view_span.get();
-        let m = self.model.borrow();
-        let format = self.time_format.get();
-        let grid = timeline::ruler_grid(
-            format,
-            start,
-            span,
-            width,
-            m.project.tempo,
-            m.project.sample_rate,
-            m.project.time_signature,
-        );
-        let step = grid.label_step;
-        let first = (start / step).floor() as i64;
-        let mut labels: Vec<Box<dyn View>> = vec![Box::new(ruler::Marks {
-            ticks: grid.ticks,
-            start,
-            span,
-            size: Size::new(width, 30.),
-        })];
-        for i in first..=first + 12 {
-            let seconds = i as f64 * step;
-            let x = ((seconds - start) / span) as f32 * width;
-            if x >= 0. && x < width - 85. {
-                labels.push(Box::new(
-                    caption(format.tick(
-                        seconds,
-                        m.project.tempo,
-                        m.project.sample_rate,
-                        m.project.time_signature,
-                    ))
-                    .font_size(10.)
-                    .frame(90., 16.)
-                    .padding_insets(EdgeInsets::new(x + 5., 0., 0., 0.)),
-                ));
-            }
-        }
-        let s = self.clone();
-        AnyView::new(row!{row!{caption("TRACKS"),Spacer::new(),caption(format!("{}",self.model.borrow().project.tracks.len())),self.button("+","Add an empty audio track",|s|{let after=(!s.model.borrow().project.tracks.is_empty()).then_some(s.model.borrow().selected);s.add_track(after);}).frame(24.,24.)}.spacing(5.).padding_insets(EdgeInsets::new(10.,3.,6.,3.)).frame(HEADER,30.).background(PANEL),ZStack::new(Children(labels)).alignment(Alignment::TopLeading).frame(width,30.).background(RAISED).on_event(move|e|{if matches!(e,Event::Mouse(MouseEvent::ButtonPressed{button:MouseButton::Left,..})){s.region_editor.ruler_bounds.set(None);}s.ruler_event(e,start,span,width)})}.spacing(0.))
-    }
-    fn arrangement(&self) -> AnyView {
-        let size = self.arrangement_size.get();
-        let count = self.model.borrow().project.tracks.len();
-        let rows = self.clone();
-        let resize = self.clone();
-        let content = if count == 0 {
-            AnyView::new(vstack!{Text::new("Your arrangement starts here").font_size(20.).color(TEXT),caption("Import an audio file, then arrange it on the timeline."),self.button("Import audio…","Import an audio file · Ctrl/Cmd+I",|s|s.open_dialog(FileAction::Import))}.spacing(12.).frame(size.width,(size.height-58.).max(150.)))
-        } else {
-            AnyView::new(
-                ScrollView::new(LazyVStack::new(count, ROW, move |i| rows.track_row(i)))
-                    .vertical()
-                    .content_size(size.width, count as f32 * ROW)
-                    .frame(size.width, (size.height - 60.).max(100.)),
-            )
-        };
-        let layout=AnyView::new(vstack!{self.ruler(),TrackArea(content,None),row!{self.icon(Icon::ChevronLeft,"Scroll timeline left",false,|s|{s.scroll_timeline(-s.view_span.get()*0.5);}),caption(format!("{:.2}s — {:.2}s",self.view_start.get(),self.view_start.get()+self.view_span.get())),Spacer::new(),caption("Drag region • edge = trim • S = split"),self.icon(Icon::ChevronRight,"Scroll timeline right",false,|s|{s.scroll_timeline(s.view_span.get()*0.5);})}.spacing(6.).padding_insets(EdgeInsets::new(8.,0.,8.,0.)).frame_height(30.).background(PANEL)}.spacing(0.).background(BG).on_geometry_change(|g|g.size(),move|size|{let old=resize.arrangement_size.get();if(old.width-size.width).abs()>1.||(old.height-size.height).abs()>1.{resize.arrangement_size.set(size);if resize.panel_visible.get(){let full=(resize.size.get().height-44.-66.-36.-28.-4.).max(1.);resize.panel_fraction.set((size.height/full).clamp(0.1,0.9));}resize.refresh(true);}}));
-        let wheel = self.clone();
-        AnyView::new(HorizontalWheel(
-            layout,
-            Rc::new(move |dx| {
-                let width = (wheel.arrangement_size.get().width - HEADER).max(200.);
-                wheel.scroll_timeline(-dx as f64 * 0.25 / width as f64 * wheel.view_span.get());
-            }),
-        ))
-    }
-    fn inspector_panel(&self) -> AnyView {
-        self.channel_inspector_panel()
-    }
-    fn mixer_fader_height(&self) -> f32 {
-        let available = (self.size.get().height - 174.).max(320.) - 4.;
-        let max_first = (available - MIXER_MIN_HEIGHT).max(0.);
-        let min_first = (available - MIXER_MAX_HEIGHT).max(230.).min(max_first);
-        let first = (available * self.panel_fraction.get()).clamp(min_first, max_first);
-        (available - first - MIXER_HEADER_HEIGHT - MIXER_STRIP_OVERHEAD)
-            .clamp(112., MIXER_FADER_MAX_HEIGHT)
-    }
-    fn mixer(&self) -> AnyView {
-        let fader_height = self.mixer_fader_height();
-        let strip_height = MIXER_STRIP_OVERHEAD + fader_height;
-        let m = self.model.borrow();
-        let mut channels: Vec<Box<dyn View>> = vec![];
-        for (i, t) in m.project.tracks.iter().enumerate() {
-            let c = &m.channels[i];
-            let select = self.clone();
-            let status = self.status.clone();
-            let full_name = t.name.clone();
-            channels.push(Box::new(vstack!{
-                Rectangle::new().fill(ui::color(i)).frame(90.,3.),
-                ui::button(format!("{:02} {}",i+1,ui::elide(&t.name,11))).font_size(10.).on_click(move||{select.choose(i,None);select.inspector.set(true);}).frame(92.,24.).on_hover(move||status.set(full_name.clone())),
-                self.channel_strip_controls(RoutingTarget::Track(i),c,t.gain,t.pan,t.mute,Some(t.solo),fader_height,false)
-            }.spacing(2.).padding(4.).frame(100.,strip_height-2.).background(if i==m.selected&&m.selected_bus.is_none(){RAISED}else{PANEL}).border(LINE,1.)));
-        }
-        for (index, bus) in m.project.buses.iter().enumerate() {
-            channels.push(Box::new(self.bus_strip(
-                bus,
-                &m.bus_channels[index],
-                fader_height,
-                strip_height,
-                m.selected_bus == Some(bus.id),
-            )));
-        }
-        let master = self.clone();
-        let master_status = self.status.clone();
-        let master_peak = self.master_peak.clone();
-        channels.push(Box::new(vstack!{
-            Rectangle::new().fill(TEXT).frame(90.,3.),label("STEREO OUT").font_size(11.).alignment(Alignment::Center).frame(92.,24.),caption("MASTER").alignment(Alignment::Center).frame(90.,24.),caption("Post gain · pre clip").font_size(9.).alignment(Alignment::Center).frame(90.,44.),
-            fader::Fader::new(self.master.clone(),self.master_peak.clone(),self.master_dragging.clone(),self.master_focus.clone(),move|v|master.master_change(v)).frame(90.,fader_height),
-            label(format!("Gain {}",ui::db(m.project.master))).font_size(10.).alignment(Alignment::Center).frame(90.,14.),animation::Readout::new(self.master_meter.clone(),9.,ACCENT,Size::new(90.,12.)).on_hover(move||master_status.set(master_peak.get().detail(true)))
-        }.spacing(2.).padding(4.).frame(100.,strip_height - 2.).background(RAISED).border(LINE,1.)));
-        let width = channels.len() as f32 * 100.;
-        AnyView::new(vstack!{self.lower_panel_header(),ScrollView::new(HStack::new(Children(channels)).spacing(0.).alignment(Alignment::TopLeading)).both_axes().content_size(width,strip_height).frame_height(strip_height)}.spacing(0.).background(BG))
-    }
-    fn toolbar(&self) -> AnyView {
-        let m = self.model.borrow();
-        let name = m
-            .current_path
-            .as_ref()
-            .and_then(|p| p.file_stem())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Untitled session".into());
-        let dirty = m.version != m.saved_version;
-        let busy = m.io.is_some() || m.picker.is_some();
-        AnyView::new(row!{Text::new("resonara").font_size(19.).color(TEXT),caption("AUDIO WORKSTATION"),Spacer::new(),label(format!("{}{}",ui::elide(&name,29),if dirty{"  •"}else{""})),Spacer::new(),self.header_button("Open…","Open a Resonara project · Ctrl/Cmd+O",|s|s.request_open()),self.header_icon(Icon::DeviceFloppy,"Save project · Ctrl/Cmd+S",false,|s|s.save()),self.header_button("Import audio…","Import mono or stereo audio · Ctrl/Cmd+I",|s|s.open_dialog(FileAction::Import)),self.header_button("Export…","Export stereo WAV · Ctrl/Cmd+E",|s|s.open_dialog(FileAction::Export)),self.header_icon(Icon::HelpCircle,"Keyboard shortcuts and editing help",false,|s|s.dialog.set(Dialog::Help)),caption(if busy{"Working…"}else{""})}.spacing(10.).padding_insets(EdgeInsets::new(14.,6.,12.,6.)).frame_height(44.).background(PANEL))
-    }
-    fn transport(&self) -> AnyView {
-        let m = self.model.borrow();
-        let playing = m.audio.is_some();
-        let duration = m.project.duration() as f64 / m.project.sample_rate as f64;
-        let tempo = self.clone();
-        let signature = self.clone();
-        let format = self.time_format.get();
-        AnyView::new(row!{
-            ui::transport_group("TRANSPORT",row!{
-                self.header_icon(Icon::ChevronLeft,"Return to start · Home",false,|s|s.seek(0.)),
-                self.header_icon(if playing{Icon::PlayerPause}else{Icon::PlayerPlay},"Play / stop · Space",playing,|s|s.play()),
-                self.header_button("Stop","Stop playback",|s|s.stop_audio(true)),
-                self.header_icon(Icon::Music,"Metronome · C · accented bar starts",self.metronome.get(),|s|s.toggle_metronome())
-            }.spacing(6.),150.),
-            Surface::section(row!{
-                ui::lcd_group(format.caption(),counter::Counter::new(self.clock.clone()),COUNTER_WIDTH),
-                ui::lcd_group("BPM",ui::lcd_field(self.tempo_input.clone()).on_submit(move||tempo.submit_tempo()).blur_on_submit(true).input_guard(),56.),
-                ui::lcd_group("METER",ui::lcd_field(self.signature_input.clone()).on_submit(move||signature.submit_signature()).blur_on_submit(true).input_guard(),52.)
-            }.spacing(CONTROL_GAP).padding_insets(EdgeInsets::new(CONTROL_GAP,4.,CONTROL_GAP,4.))).fill(BG).border_color(LINE).corner_radius(8.),
-            ui::transport_group("DISPLAY",self.header_button(format.name(),"Switch musical, elapsed-time and sample-position displays",|s|s.cycle_time_format()),88.),
-            ui::transport_group("PROJECT LENGTH",label(format.duration(duration,m.project.tempo,m.project.sample_rate,m.project.time_signature)).font_size(14.),110.),
-            Spacer::new(),ui::transport_group("OUTPUT",caption(format!("{} Hz / STEREO",m.project.sample_rate)).font_size(CONTROL_FONT),116.)
-        }.spacing(CONTROL_GAP).padding_insets(EdgeInsets::new(14.,9.,14.,9.)).frame_height(66.).background(RAISED))
-    }
-    fn editbar(&self) -> AnyView {
-        let snap = if self.snap.get() {
-            format!(
-                "Snap: {}",
-                self.snap_grid_for(&self.model.borrow().project).caption
-            )
-        } else {
-            "Snap: off".into()
-        };
-        AnyView::new(row!{
-            self.header_icon(Icon::ArrowBackUp,"Undo · Ctrl/Cmd+Z",false,|s|s.undo(false)),self.header_icon(Icon::ArrowForwardUp,"Redo · Ctrl/Cmd+Shift+Z",false,|s|s.undo(true)),Rectangle::new().fill(LINE).frame(1.,20.),
-            self.header_button(if self.tool.get()==0{"• Pointer  1"}else{"Pointer  1"},"Pointer: select, move, trim edges · 1",|s|s.tool.set(0)),self.header_button(if self.tool.get()==1{"• Split  2"}else{"Split  2"},"Scissors: click a region to split · 2",|s|s.tool.set(1)),
-            self.header_button(&snap,"Toggle snapping to the displayed musical/time/sample grid",|s|s.snap.set(!s.snap.get())),Spacer::new(),
-            self.header_button(if self.follow_playhead.get(){"Follow"}else{"Fixed"},"Toggle playhead-follow scrolling",|s|s.toggle_follow()),self.header_icon(Icon::ZoomOut,"Zoom out · −",false,|s|s.zoom(2.)),self.header_icon(Icon::ZoomIn,"Zoom in · +",false,|s|s.zoom(0.5)),self.header_button("Fit","Fit project to timeline · F",|s|s.fit()),Rectangle::new().fill(LINE).frame(1.,20.),
-            self.header_icon(Icon::List,"Toggle inspector · I",self.inspector.get(),|s|s.inspector.set(!s.inspector.get())),self.header_icon(Icon::Adjustments,"Mixer · X",self.panel_visible.get() && self.panel_mode()==lower_panel::PanelTab::Mixer,|s|s.toggle_panel(lower_panel::PanelTab::Mixer)),self.header_icon(Icon::Pencil,"Selected-region editor · E",self.panel_visible.get() && self.panel_mode()==lower_panel::PanelTab::Editor,|s|s.toggle_panel(lower_panel::PanelTab::Editor))
-        }.spacing(6.).padding_insets(EdgeInsets::new(10.,3.,10.,3.)).frame_height(36.).background(PANEL))
-    }
-    fn workspace(&self) -> AnyView {
-        let size = self.size.get();
-        let height = (size.height - 44. - 66. - 36. - 28.).max(320.);
-        // The inspector owns the full work-area height. Only the right pane
-        // splits vertically, so mixer channels never extend under the inspector.
-        let right = if self.panel_visible.get() {
-            AnyView::new(
-                SplitView::new(self.arrangement(), self.lower_panel())
-                    .axis(SplitAxis::Vertical)
-                    .fraction(self.panel_fraction.get())
-                    .min_first(if self.panel_mode() == lower_panel::PanelTab::Mixer {
-                        (height - 4. - MIXER_MAX_HEIGHT).max(230.)
-                    } else {
-                        160.
-                    })
-                    .min_second(if self.panel_mode() == lower_panel::PanelTab::Mixer {
-                        MIXER_MIN_HEIGHT
-                    } else {
-                        260.
-                    })
-                    .divider_thickness(4.)
-                    .divider_colors(LINE, ACCENT)
-                    .frame_height(height),
-            )
-        } else {
-            AnyView::new(self.arrangement().frame_height(height))
-        };
-        let content = if self.inspector.get() {
-            AnyView::new(
-                SplitView::new(self.inspector_panel(), right)
-                    .axis(SplitAxis::Horizontal)
-                    .fraction(self.inspector_fraction.get())
-                    .min_first(224.)
-                    .min_second(560.)
-                    .divider_thickness(4.)
-                    .divider_colors(LINE, ACCENT)
-                    .frame(size.width, height),
-            )
-        } else {
-            AnyView::new(right.frame(size.width, height))
-        };
-        // Both split and mixer-hidden modes own the workspace height; child
-        // geometry supplies the waveform viewport after either transition.
-        AnyView::new(vstack!{self.toolbar(),self.transport(),self.editbar(),content,Text::from_state(self.status.clone()).font_size(11.).color(MUTED).padding_insets(EdgeInsets::new(12.,5.,12.,5.)).frame(size.width,28.).alignment(Alignment::TopLeading).background(PANEL)}.spacing(0.).frame(size.width,size.height).background(BG))
-    }
-    fn dialog_view(&self) -> AnyView {
-        let kind = self.dialog.get();
-        let size = self.size.get();
-        let mut rows: Vec<Box<dyn View>> = vec![];
-        match kind {
-            Dialog::Native(_) => {
-                rows.push(Box::new(
-                    Text::new("Choose a file in the system dialog")
-                        .font_size(22.)
-                        .color(TEXT),
-                ));
-                rows.push(Box::new(self.button(
-                    "Cancel",
-                    "Cancel file selection",
-                    |s| s.cancel_picker(),
-                )));
-            }
-            Dialog::File(action) => {
-                let (title, submit, description) = match action {
-                    FileAction::Import => (
-                        "Import audio",
-                        "Import audio",
-                        "WAV / MP3 / FLAC / AIFF / OGG / M4A / AAC / CAF · mono/stereo",
-                    ),
-                    FileAction::Open => (
-                        "Open project",
-                        "Open project",
-                        "Resonara project files (.json)",
-                    ),
-                    FileAction::Save => (
-                        "Save project",
-                        "Save project",
-                        "Embeds source audio · large sessions can create large files",
-                    ),
-                    FileAction::Export => (
-                        "Export mixdown",
-                        "Export WAV",
-                        "Stereo 32-bit float WAV · uses project sample rate, mute, solo and master",
-                    ),
-                };
-                rows.push(Box::new(Text::new(title).font_size(22.).color(TEXT)));
-                rows.push(Box::new(caption(description)));
-                let folder = self.clone();
-                rows.push(Box::new(row!{self.icon(Icon::ArrowUp,"Open parent folder",false,|s|{let path=PathBuf::from(s.path.get());if let Some(parent)=path.parent(){s.path.set(parent.to_string_lossy().into());s.read_directory();}}),ui::field(self.path.clone()).on_submit(move||folder.read_directory()).frame_width(545.).input_guard(),self.icon(Icon::Refresh,"Reload folder",false,|s|s.read_directory())}.spacing(8.)));
-                let s = self.clone();
-                rows.push(Box::new(
-                    ListView::new(
-                        self.files.clone(),
-                        self.file_selected.clone(),
-                        30.,
-                        move |index, entry, selected| {
-                            let s = s.clone();
-                            ui::button(format!(
-                                "{}  {}",
-                                if entry.directory { "▸" } else { "·" },
-                                entry.name
-                            ))
-                            .background_color(if selected == Some(index) { RAISED } else { BG })
-                            .on_click(move || {
-                                if entry.directory {
-                                    s.path.set(entry.path.to_string_lossy().into());
-                                    s.filename.set(String::new());
-                                    s.read_directory();
-                                } else {
-                                    s.file_selected.set(Some(index));
-                                    s.filename.set(entry.name.clone());
-                                }
-                            })
-                            .frame(625., 30.)
-                        },
-                    )
-                    .frame(640., 250.)
-                    .background(BG)
-                    .border(LINE, 1.),
-                ));
-                let submitter = self.clone();
-                let cancel = self.clone();
-                rows.push(Box::new(row!{caption("FILENAME"),ui::field(self.filename.clone()).placeholder("Name or absolute path").on_submit(move||submitter.submit_file(false)).on_cancel(move||{cancel.dialog.set(Dialog::None);cancel.close_after_save.set(false);cancel.open_after_save.set(false);}).autofocus(true).frame_width(555.).input_guard()}.spacing(10.)));
-                rows.push(Box::new(
-                    Text::from_state(self.dialog_error.clone())
-                        .font_size(12.)
-                        .color(GOLD)
-                        .frame(640., 38.),
-                ));
-                let replace = self
-                    .dialog_error
-                    .get()
-                    .starts_with("This file already exists");
-                rows.push(Box::new(row!{Spacer::new(),self.button("Cancel","Close without changing the project · Escape",|s|{s.dialog.set(Dialog::None);s.close_after_save.set(false);s.open_after_save.set(false);}),self.button(if replace{"Replace file"}else{submit},"Confirm file operation",move|s|s.submit_file(replace))}.spacing(10.)));
-            }
-            Dialog::Help => {
-                rows.push(Box::new(
-                    Text::new("Make yourself at home")
-                        .font_size(24.)
-                        .color(TEXT),
-                ));
-                for text in [
-                    "Space   Play / stop       Home   Return to start",
-                    "Click ruler   Set playhead       ← / →   Nudge 100 ms",
-                    "1   Pointer       2   Scissors       S   Split at playhead",
-                    "Drag a region to move it. Drag either edge to trim it.",
-                    "Snap follows the display: musical notes/bars, 100 ms, or one sample. C toggles the metronome.",
-                    "+ / −   Zoom       F   Fit project       I   Inspector       X   Mixer       E   Editor",
-                    "↑ / ↓   Select track       M   Mute       Delete   Delete region",
-                    "Ctrl/Cmd + Z   Undo       Shift + Ctrl/Cmd + Z   Redo",
-                    "Ctrl/Cmd + D   Duplicate track       Ctrl/Cmd + I   Import audio",
-                    "Ctrl/Cmd + O   Open       Ctrl/Cmd + S   Save       Ctrl/Cmd + E   Export",
-                    "Rename a track in the inspector and press Enter.",
-                    "Track edits and mixer changes are undoable. Original audio stays intact.",
-                ] {
-                    rows.push(Box::new(label(text)));
-                }
-                rows.push(Box::new(caption("Audio arrangement and mixing. Built-in inserts and native stereo CLAP effects are supported. Recording and MIDI are not implemented.")));
-                rows.push(Box::new(self.button(
-                    "Back to session",
-                    "Close keyboard reference · Escape",
-                    |s| s.dialog.set(Dialog::None),
-                )));
-            }
-            Dialog::ConfirmOpen | Dialog::ConfirmClose => {
-                let close = kind == Dialog::ConfirmClose;
-                rows.push(Box::new(
-                    Text::new("Save your changes?").font_size(24.).color(TEXT),
-                ));
-                rows.push(Box::new(label(
-                    "This session has unsaved edits. Save them before continuing.",
-                )));
-                rows.push(Box::new(row!{self.button("Cancel","Keep working",|s|s.dialog.set(Dialog::None)),self.button("Discard changes","Continue without saving this session",move|s|{if close{scarlet_ui::dismiss_window("resonara");}else{s.open_dialog(FileAction::Open);}}),self.button("Save project…","Choose where to save this session",move|s|{s.close_after_save.set(close);s.open_after_save.set(!close);s.save();})}.spacing(10.)));
-            }
-            Dialog::SendPicker(target, slot) => return self.send_picker_dialog(target, slot),
-            Dialog::SendActions(target, slot) => return self.send_actions_dialog(target, slot),
-            Dialog::SendLevel(target, slot) => return self.send_level_dialog(target, slot),
-            Dialog::InsertPicker(target) => return self.insert_picker_dialog(target),
-            Dialog::InsertActions(target, slot) => return self.insert_actions_dialog(target, slot),
-            Dialog::ClapEditor(target, slot) => return self.clap_editor_dialog(target, slot),
-            Dialog::ClapPicker(target) => return self.clap_picker_dialog(target),
-            Dialog::InsertValue(target, slot) => {
-                return self.insert_value_dialog(target, slot);
-            }
-            Dialog::None => {}
-        }
-        AnyView::new(
-            Surface::overlay(
-                VStack::new(Children(rows))
-                    .spacing(12.)
-                    .alignment(Alignment::TopLeading)
-                    .padding(24.),
-            )
-            .fill(PANEL)
-            .border_color(LINE)
-            .frame_width(690.)
-            .alignment(Alignment::Center)
-            .frame(size.width, size.height)
-            .background(BG),
-        )
-    }
     fn sync_content_size(&self, size: Size) {
         if self.size.get() != size {
             self.size.set(size);
@@ -2336,128 +1863,6 @@ impl Daw {
                 Err(e) => format!("Timing write failed: {e}"),
             });
         }
-    }
-    fn body(&self) -> AnyView {
-        if self.profiler.borrow().active() {
-            self.profiler.borrow_mut().body_builds += 1;
-        }
-        let key = self.clone();
-        let content = if self.model.borrow().io.is_some() {
-            AnyView::new(vstack!{Text::new("Working on your audio…").font_size(24.).color(TEXT),Text::from_state(self.status.clone()).font_size(14.).color(MUTED),caption("The session will be available as soon as the file operation finishes.")}.spacing(12.).frame(self.size.get().width,self.size.get().height).background(BG))
-        } else if self.dialog.get() == Dialog::None {
-            self.workspace()
-        } else if matches!(
-            self.dialog.get(),
-            Dialog::InsertValue(..)
-                | Dialog::InsertPicker(..)
-                | Dialog::InsertActions(..)
-                | Dialog::ClapEditor(..)
-                | Dialog::ClapPicker(..)
-                | Dialog::SendPicker(..)
-                | Dialog::SendActions(..)
-                | Dialog::SendLevel(..)
-        ) {
-            AnyView::new(
-                ZStack::new(Children(vec![
-                    Box::new(self.workspace()),
-                    Box::new(self.dialog_view()),
-                ]))
-                .frame(self.size.get().width, self.size.get().height),
-            )
-        } else {
-            self.dialog_view()
-        };
-        let inner = if self.dialog.get() == Dialog::None {
-            AnyView::new(
-                content
-                    .on_key(move |e| key.handle_key(e))
-                    .focusable(self.focus.clone()),
-            )
-        } else {
-            AnyView::new(content.on_key(move |e| key.handle_key(e)))
-        };
-        let content = if let Some(menu) = self.track_menu.get() {
-            AnyView::new(
-                ZStack::new(Children(vec![
-                    Box::new(inner),
-                    Box::new(
-                        Rectangle::new()
-                            .fill(Color::rgba(0., 0., 0., 0.))
-                            .frame(self.size.get().width, self.size.get().height),
-                    ),
-                    Box::new(self.track_menu_view(menu)),
-                ]))
-                .alignment(Alignment::TopLeading)
-                .frame(self.size.get().width, self.size.get().height),
-            )
-        } else if let Some(anchor) = self
-            .region_editor
-            .menu
-            .get()
-            .filter(|_| self.dialog.get() == Dialog::None)
-        {
-            AnyView::new(
-                ZStack::new(Children(vec![
-                    Box::new(inner),
-                    Box::new(
-                        Rectangle::new()
-                            .fill(Color::TRANSPARENT)
-                            .frame(self.size.get().width, self.size.get().height),
-                    ),
-                    Box::new(self.editor_menu_view(anchor)),
-                ]))
-                .alignment(Alignment::TopLeading)
-                .frame(self.size.get().width, self.size.get().height),
-            )
-        } else {
-            inner
-        };
-        let context = self.clone();
-        AnyView::new(InputBoundary(
-            AnyView::new(ShortcutBoundary(content)),
-            Rc::new(move |root, e| {
-                if context.editor_context_event(
-                    root,
-                    e,
-                    matches!(
-                        e,
-                        Event::Mouse(MouseEvent::ButtonPressed {
-                            button: MouseButton::Left,
-                            ..
-                        })
-                    ) && ui::mac_control_down(),
-                ) {
-                    return true;
-                }
-                if matches!(
-                    context.dialog.get(),
-                    Dialog::InsertPicker(..)
-                        | Dialog::ClapPicker(..)
-                        | Dialog::InsertActions(..)
-                        | Dialog::SendPicker(..)
-                        | Dialog::SendActions(..)
-                ) {
-                    if let Event::Keyboard(KeyEvent::Pressed { keycode, .. }) = e {
-                        return context.handle_insert_popup_key(*keycode)
-                            || context.handle_send_popup_key(*keycode);
-                    }
-                    if matches!(e, Event::Keyboard(_)) {
-                        return true;
-                    }
-                }
-                context.track_context_event(
-                    root,
-                    e,
-                    matches!(
-                        e,
-                        Event::Mouse(MouseEvent::ButtonPressed {
-                            button: MouseButton::Left,
-                            ..
-                        })
-                    ) && ui::mac_control_down(),
-                )
-            }),
-        ))
     }
 }
 impl View for Daw {
@@ -2500,6 +1905,9 @@ impl View for Daw {
             &self.menu_choice,
             &self.follow_playhead,
             &self.signature_input,
+            &self.files_over,
+            &self.track_over,
+            &self.plugin_query,
         ]
     }
     fn as_any(&self) -> &dyn std::any::Any {
@@ -2508,13 +1916,19 @@ impl View for Daw {
 }
 impl Application for Daw {
     fn scenes(&self) -> impl Scene {
-        WindowGroup::new(
-            "resonara",
-            Window::new("Resonara", self.clone())
-                .size(Size::new(1280., 860.))
-                .min_size(Size::new(1000., 720.))
-                .background_color(BG),
-        )
+        let window = Window::new("Resonara", self.clone())
+            .size(Size::new(1280., 860.))
+            .min_size(Size::new(1080., 720.))
+            .app_id("org.scarlet-os.resonara")
+            .remember_frame("main")
+            .follow_system_color_scheme()
+            .background_color(SystemColor::Background)
+            .menu_bar(commands::menu_bar());
+        #[cfg(target_os = "macos")]
+        let window = window
+            .window_title_bar(scarlet_ui::WindowTitleBar::SystemOverlay)
+            .content_safe_area(scarlet_ui::SafeAreaEdges::NONE);
+        WindowGroup::new("resonara", window)
     }
     // The window descriptor is fixed. Content dependencies are subscribed by
     // the inner Daw component; subscribing here would rebuild it twice.
@@ -2527,6 +1941,12 @@ impl Application for Daw {
         _: &mut dyn scarlet_ui::PlatformWindow,
     ) {
         self.window_id.set(Some(context.window_id));
+        // Playback, meters, workers and plugin timers are polled once per cycle.
+        // The runner sleeps between events, so keep a steady wake while open.
+        *self.ticker.borrow_mut() = Some(scarlet_ui::every(
+            std::time::Duration::from_millis(16),
+            scarlet_ui::wake_application,
+        ));
     }
     fn on_window_resize(&mut self, _: &WindowContext, _: u32, _: u32) {
         // Native resize events may be queued echoes. Publish the final actual
@@ -2546,8 +1966,14 @@ impl Application for Daw {
             true
         }
     }
-    fn on_window_sync(&mut self, _: &WindowContext, _: &mut dyn scarlet_ui::PlatformWindow) {
+    fn on_window_sync(&mut self, _: &WindowContext, window: &mut dyn scarlet_ui::PlatformWindow) {
+        #[cfg(target_os = "macos")]
+        title_bar::place_buttons(window, f64::from(theme::GAP + shell::HEADER_BAR * 0.5));
+        if self.move_window.take() {
+            let _ = window.request_move();
+        }
         self.profiler.borrow_mut().sync();
+        self.tick();
     }
     fn on_frame_presented(&mut self, _: &WindowContext) {
         self.profiler.borrow_mut().presented();
@@ -2558,7 +1984,13 @@ impl Application for Daw {
             eprintln!("[ScarletUI] {failure}");
         }
     }
-    fn on_idle(&mut self) {
+}
+impl Daw {
+    /// Work that depends on time or on other threads, once per runner cycle.
+    fn tick(&self) {
+        if self.wave_colors_changed.replace(false) {
+            self.refresh(true);
+        }
         self.poll_native_editors(false);
         {
             let mut m = self.model.borrow_mut();
@@ -2570,6 +2002,7 @@ impl Application for Daw {
         if self.profiler.borrow().expired() {
             self.finish_profile();
         }
+        self.poll_menu();
         self.poll_picker();
         self.poll_io();
         self.poll_region_processing();
@@ -2631,14 +2064,11 @@ impl Application for Daw {
         }
         if (ended && self.ruler_drag.borrow().is_none()) || failure {
             self.finish_audio(false, !failure);
-            self.status.set(
-                if failure {
-                    "Audio processing or device error. Check inserts and the output device, then press Play to retry."
-                } else {
-                    "Playback complete"
-                }
-                .into(),
-            );
+            if failure {
+                self.fail("Audio processing or device error. Check inserts and the output device, then press Play to retry.");
+            } else {
+                self.status.set("Playback complete".into());
+            }
         }
     }
 }

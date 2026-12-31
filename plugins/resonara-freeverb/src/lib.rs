@@ -25,6 +25,11 @@ extern crate alloc;
 mod dsp;
 #[cfg(all(feature = "gui", any(target_os = "macos", target_os = "scarlet")))]
 mod gui;
+// The editor links Scarlet's std into this object. rustc exports std's
+// unmangled startup entry points from a cdylib; keep them private to this
+// runtime so the process-wide loader scope sees only clap_entry.
+#[cfg(all(not(test), feature = "gui", target_os = "scarlet"))]
+core::arch::global_asm!(".hidden __scarlet_getauxval", ".hidden __scarlet_start");
 const PLUGIN_ID: &CStr = c"org.resonara.freeverb";
 const CAPACITY: usize = 8;
 const PARAM_COUNT: usize = 5;
@@ -848,17 +853,11 @@ fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     }
 }
 
-#[cfg(all(not(test), not(all(feature = "gui", target_os = "macos"))))]
+#[cfg(all(
+    not(test),
+    not(all(feature = "gui", any(target_os = "macos", target_os = "scarlet")))
+))]
 mod memory;
 
 #[cfg(test)]
 mod tests;
-
-// The legacy no_std ScarletUI facade links scarlet-rt's standalone _start.
-// A CLAP DSO is entered exclusively through clap_entry, never through _start.
-// Satisfy that runtime's link contract without providing an application entry.
-#[cfg(all(not(test), feature = "gui", target_os = "scarlet"))]
-#[unsafe(no_mangle)]
-extern "C" fn main() -> ! {
-    panic!("A CLAP library must be loaded through clap_entry")
-}

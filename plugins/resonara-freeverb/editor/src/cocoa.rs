@@ -1,19 +1,17 @@
 //! An embedded Cocoa view driven by the host event loop. No application runner.
-use crate::{FreeverbEditor, LiveParameters, WIDTH};
+use crate::{HEIGHT, WIDTH, embedded::Embedded};
 use core::ffi::c_void;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained};
 use objc2_app_kit::{
-    NSBitmapImageRep, NSCompositingOperation, NSDeviceRGBColorSpace, NSEvent, NSEventModifierFlags,
-    NSView,
+    NSAppearanceCustomization, NSBitmapImageRep, NSCompositingOperation, NSDeviceRGBColorSpace,
+    NSEvent, NSEventModifierFlags, NSView,
 };
 use objc2_foundation::{MainThreadMarker, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use scarlet_ui::{
     event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent},
-    pipeline::RenderingPipeline,
-    platform::WindowDecoration,
     prelude::*,
 };
-use std::{cell::RefCell, rc::Rc, sync::OnceLock};
+use std::{cell::RefCell, sync::OnceLock};
 
 // Runtime-registered Objective-C classes retain method pointers for the process
 // lifetime. Pin this image before registering PluginView, independently of how
@@ -50,24 +48,8 @@ fn keep_image_loaded() -> bool {
     })
 }
 
-pub const HEIGHT: u32 = 510;
-struct Content {
-    pipeline: RenderingPipeline,
-    editor: FreeverbEditor,
-    parameters: LiveParameters,
-    change: Rc<dyn Fn([f64; 5])>,
-}
-impl Content {
-    fn changes(&mut self) {
-        if let Ok(values) = self.editor.values() {
-            if let Some(values) = self.parameters.changes(values) {
-                (self.change)(values);
-            }
-        }
-    }
-}
 struct Ivars {
-    content: RefCell<Content>,
+    content: RefCell<Embedded>,
     bitmap: RefCell<Option<Retained<NSBitmapImageRep>>>,
 }
 define_class!(
@@ -88,6 +70,10 @@ define_class!(
                 drop(c);
                 self.setNeedsDisplay(true);
             }
+        }
+        #[unsafe(method(viewDidChangeEffectiveAppearance))] fn appearance_changed(&self) {
+            self.follow_appearance();
+            self.setNeedsDisplay(true);
         }
         #[unsafe(method(drawRect:))] fn draw(&self, _:NSRect) {
             let mut c = self.ivars().content.borrow_mut();
@@ -124,25 +110,34 @@ define_class!(
             let f=e.modifierFlags();
             let m=KeyModifiers {shift:f.contains(NSEventModifierFlags::Shift), control:f.contains(NSEventModifierFlags::Control), alt:f.contains(NSEventModifierFlags::Option), super_key:f.contains(NSEventModifierFlags::Command)};
             let chars=e.characters().map(|s|s.to_string()).unwrap_or_default();
-            let key=match e.keyCode() { 53=>KeyCode::Escape,36|76=>KeyCode::Enter,48=>KeyCode::Tab,51=>KeyCode::Backspace,117=>KeyCode::Delete,123=>KeyCode::Left,124=>KeyCode::Right,125=>KeyCode::Down,126=>KeyCode::Up,115=>KeyCode::Home,119=>KeyCode::End,_=>chars.chars().next().map(KeyCode::Char).unwrap_or(KeyCode::Unknown) };
+            let key=match e.keyCode() { 53=>KeyCode::Escape,36|76=>KeyCode::Enter,48=>KeyCode::Tab,51=>KeyCode::Backspace,117=>KeyCode::Delete,123=>KeyCode::Left,124=>KeyCode::Right,125=>KeyCode::Down,126=>KeyCode::Up,115=>KeyCode::Home,119=>KeyCode::End,49=>KeyCode::Space,_=>chars.chars().next().map(KeyCode::Char).unwrap_or(KeyCode::Unknown) };
             self.event(Event::Keyboard(KeyEvent::Pressed{keycode:key,modifiers:m}));
-            if matches!(key,KeyCode::Char(_)) && !m.control && !m.super_key {
+            if matches!(key,KeyCode::Char(_)|KeyCode::Space) && !m.control && !m.super_key {
                 for c in chars.chars().filter(|c|!c.is_control()) { self.event(Event::Keyboard(KeyEvent::Char{c})); }
             }
         }
     }
 );
 impl PluginView {
+    /// Take the light or dark look that the host window has.
+    fn follow_appearance(&self) {
+        let name = self.effectiveAppearance().name().to_string();
+        let scheme = if name.contains("Dark") {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        };
+        self.ivars().content.borrow().set_scheme(scheme);
+    }
     fn event(&self, e: Event) {
         let mut content = self.ivars().content.borrow_mut();
-        content.pipeline.handle_event(&e);
-        content.changes();
+        content.event(&e);
         drop(content);
         self.setNeedsDisplay(true);
     }
     fn mouse(&self, e: &NSEvent, kind: u8) {
         let p = self.convertPoint_fromView(e.locationInWindow(), None);
-        let (x, y) = (p.x as i32, p.y as i32);
+        let (x, y) = (p.x as f32, p.y as f32);
         let event = match kind {
             0 => MouseEvent::ButtonPressed {
                 button: MouseButton::Left,
@@ -170,23 +165,9 @@ impl CocoaEditor {
         if !keep_image_loaded() {
             return None;
         }
-        let editor = FreeverbEditor::new(values).ok()?.live();
-        let mut pipeline = RenderingPipeline::new();
-        pipeline.set_root(
-            Window::new("Freeverb", editor.clone())
-                .decoration(WindowDecoration::NONE)
-                .size(Size::new(WIDTH, HEIGHT as f32))
-                .background_color(crate::ui::BG)
-                .create_element(),
-        );
-        pipeline.layout_initial();
+        let content = Embedded::new(values, change)?;
         let view = PluginView::alloc(marker).set_ivars(Ivars {
-            content: RefCell::new(Content {
-                pipeline,
-                editor,
-                parameters: LiveParameters::new(values),
-                change: Rc::new(change),
-            }),
+            content: RefCell::new(content),
             bitmap: RefCell::new(None),
         });
         let view: Retained<PluginView> = unsafe {
@@ -200,6 +181,7 @@ impl CocoaEditor {
             return false;
         };
         parent.addSubview(&self.view);
+        self.view.follow_appearance();
         if let Some(w) = parent.window() {
             self.view
                 .ivars()
@@ -218,9 +200,7 @@ impl CocoaEditor {
     }
     pub fn sync(&self, values: [f64; 5]) {
         let mut c = self.view.ivars().content.borrow_mut();
-        if c.parameters.observe(values) {
-            c.editor.set_values(values);
-        }
+        c.sync(values);
         if c.pipeline.has_dirty() {
             self.view.setNeedsDisplay(true);
         }
@@ -229,6 +209,5 @@ impl CocoaEditor {
 impl Drop for CocoaEditor {
     fn drop(&mut self) {
         self.view.removeFromSuperview();
-        self.view.ivars().content.borrow_mut().pipeline.teardown();
     }
 }
