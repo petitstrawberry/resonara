@@ -12,7 +12,12 @@ pub(super) const TOOLS: f32 = 36.;
 
 /// A vertical line at `position` seconds in a view of `span` seconds from
 /// `start`, drawn again as the playhead moves.
-fn playhead(position: State<f64>, start: f64, span: f64, marker: bool) -> impl View + Clone {
+pub(super) fn playhead(
+    position: State<f64>,
+    start: f64,
+    span: f64,
+    marker: bool,
+) -> impl View + Clone {
     let at = position.clone();
     Drawing::new(move |ctx, size| {
         let x = ((at.get() - start) / span) as f32 * size.width;
@@ -104,7 +109,7 @@ impl Daw {
                     SystemColor::Green,
                     move || automation.toggle_automation(),
                 )
-                .help("Draw volume and pan along the tracks · A"),
+                .help("Draw values of the mixer and of plug-ins along the tracks · A"),
                 Spacer::new(),
                 self.tool(Icon::ChevronLeft, "Scroll left", |s| {
                     s.scroll_timeline(-s.view_span.get() * 0.5)
@@ -368,7 +373,7 @@ impl Daw {
             ),
         ];
         if self.automation_shown.get() {
-            rows.push(Box::new(self.automation_controls(index)));
+            rows.push(Box::new(self.automation_controls(index, 0)));
         }
         AnyView::new(
             row! {
@@ -445,7 +450,7 @@ impl Daw {
         ));
         let automating = self.automation_shown.get();
         if automating {
-            layers.extend(self.automation_layers(index, width));
+            layers.extend(self.automation_layers(index, 0, width));
         }
         let hover = self.clone();
         let zoom = self.clone();
@@ -473,7 +478,7 @@ impl Daw {
                         GesturePhase::Started => {
                             let clicks = drag.click_count as u32;
                             if automating {
-                                s.point_press(index, drag.start, clicks, drag.modifiers);
+                                s.point_press(index, 0, drag.start, clicks, drag.modifiers);
                                 return;
                             }
                             s.lane_press(index, drag.start, clicks, drag.modifiers);
@@ -499,7 +504,7 @@ impl Daw {
                     },
                 )
                 .context_menu(if automating {
-                    self.automation_menu(index)
+                    self.automation_menu(index, 0)
                 } else {
                     self.region_menu()
                 })
@@ -512,24 +517,30 @@ impl Daw {
             return AnyView::new(Spacer::new().frame(1., self.row.get()));
         }
         let width = self.timeline_width();
+        let height = self.track_height(index);
+        let mut rows: Vec<Box<dyn View>> = vec![Box::new(
+            row! { self.track_header(index), self.track_lane(index, width) }.spacing(0.),
+        )];
+        for lane in self.shown_lanes(index) {
+            rows.push(Box::new(self.lane_row(index, lane, width)));
+        }
         let (moved, over) = (self.clone(), self.clone());
         // Where a dragged track would go.
         let mark = if self.track_over.get() == Some(index) {
             Rectangle::new()
                 .fill(SystemColor::Primary.with_opacity(0.12))
-                .frame(HEADER + width, self.row.get())
+                .frame(HEADER + width, height)
         } else {
             Rectangle::new().fill(Color::CLEAR).frame(0., 0.)
         };
         AnyView::new(
             ZStack::new(vec![
-                Box::new(
-                    row! { self.track_header(index), self.track_lane(index, width) }.spacing(0.),
-                ) as Box<dyn View>,
+                Box::new(VStack::new(rows).spacing(0.).alignment(Alignment::Leading))
+                    as Box<dyn View>,
                 Box::new(mark),
             ])
             .alignment(Alignment::TopLeading)
-            .frame(HEADER + width, self.row.get())
+            .frame(HEADER + width, height)
             .drop_destination(move |track: TrackDrag, _| {
                 moved.track_over.set(None);
                 moved.move_track(track.0, index);
@@ -584,10 +595,18 @@ impl Daw {
         } else {
             let rows = self.clone();
             let row = self.row.get();
+            let total: f32 = (0..count).map(|track| self.track_height(track)).sum();
+            let build = move |i| rows.track_row(i);
+            // Tracks with lanes under them are higher than the others.
+            let stack = if self.automation_shown.get() {
+                LazyVStack::fitting(count, row, build)
+            } else {
+                LazyVStack::new(count, row, build)
+            };
             AnyView::new(
-                ScrollView::new(LazyVStack::new(count, row, move |i| rows.track_row(i)))
+                ScrollView::new(stack)
                     .vertical()
-                    .content_size(HEADER + width, count as f32 * row)
+                    .content_size(HEADER + width, total)
                     .frame(size.width, rows_height),
             )
         };

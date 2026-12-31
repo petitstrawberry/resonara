@@ -72,6 +72,7 @@ impl Channel {
             gain_text: state(id + 10, theme::db(1.)),
             pan_text: state(id + 11, theme::pan(0.)),
             automation: state(id + 12, resonara_core::AutomationTarget::Volume),
+            lanes: Default::default(),
             parameter_text: state(id + 13, String::new()),
             dragging_gain: state(id + 3, false),
             dragging_pan: state(id + 4, false),
@@ -335,11 +336,13 @@ impl Daw {
             return;
         };
         if let Some(channel) = self.model.borrow().channels.get(track) {
-            match channel.automation.get() {
-                SendLevel(bus) if bus == from => channel.automation.set(SendLevel(to)),
-                SendMute(bus) if bus == from => channel.automation.set(SendMute(to)),
-                _ => return,
-            }
+            channel.retarget(|target| {
+                Some(match target {
+                    SendLevel(bus) if bus == from => SendLevel(to),
+                    SendMute(bus) if bus == from => SendMute(to),
+                    _ => target,
+                })
+            });
         }
         self.refresh(true);
     }
@@ -373,10 +376,7 @@ impl Daw {
             return;
         };
         if let Some(channel) = self.model.borrow().channels.get(track) {
-            let shown = channel.automation.get();
-            channel
-                .automation
-                .set(automation::follow_insert(shown, from, to));
+            channel.retarget(|target| automation::follow_insert(target, from, to));
         }
         self.refresh(true);
     }

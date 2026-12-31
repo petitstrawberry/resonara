@@ -1,13 +1,19 @@
 //! Automation in the arrangement: a line over the regions of each track, whose
 //! points are set with the pointer.
 use super::*;
-use crate::theme;
+use crate::theme::{self, HEADER};
 use crate::widgets::lit;
 use resonara_core::{AutomationPoint, AutomationTarget, ClapInsert, Project, Scale, Track};
 
-/// The line moves below the names of the regions.
+/// The line moves below the names of the regions, and in the further lanes
+/// almost from top to bottom.
 const TOP: f32 = 30.;
+const LANE_TOP: f32 = 9.;
 const BOTTOM: f32 = 10.;
+/// Limits of the height of a further lane, and its share of the track above.
+const LANE_MIN: f32 = 54.;
+const LANE_MAX: f32 = 160.;
+const LANE_SHARE: f32 = 0.55;
 /// Where the names end, and how far the regions stay above the end of the row.
 const NAMES: f32 = 24.;
 const BASE: f32 = 6.;
@@ -22,9 +28,65 @@ const CATCH: f32 = 2.5;
 
 const GONE: &str = "What was automated no longer exists";
 
+/// A further lane under a track.
+#[derive(Clone)]
+pub(super) struct Lane {
+    pub(super) target: AutomationTarget,
+    text: State<String>,
+}
+impl Lane {
+    fn new(target: AutomationTarget) -> Self {
+        Self {
+            target,
+            text: State::new(scarlet_ui::state::generate_state_id(), String::new()),
+        }
+    }
+}
+
+/// What the lanes of a track show, from the one over its regions down.
+#[derive(Clone)]
+pub(super) struct Lanes {
+    first: AutomationTarget,
+    further: Vec<Lane>,
+}
+impl Default for Lanes {
+    fn default() -> Self {
+        Self {
+            first: AutomationTarget::Volume,
+            further: vec![],
+        }
+    }
+}
+
+/// Where the line of a lane moves.
+#[derive(Clone, Copy)]
+struct Band {
+    top: f32,
+    height: f32,
+}
+impl Band {
+    fn y_of(self, height: f32) -> f32 {
+        self.top + (1. - height) * (self.height - self.top - BOTTOM)
+    }
+    fn height_of(self, target: AutomationTarget, y: f32) -> f32 {
+        let rest = match target {
+            AutomationTarget::Volume | AutomationTarget::SendLevel(_) => {
+                Some(Scale::Fader.height(1.))
+            }
+            AutomationTarget::Pan => Some(0.5),
+            _ => None,
+        };
+        if let Some(rest) = rest.filter(|rest| (y - self.y_of(*rest)).abs() < CATCH) {
+            return rest;
+        }
+        (1. - (y - self.top) / (self.height - self.top - BOTTOM)).clamp(0., 1.)
+    }
+}
+
 /// A point that is being moved.
 pub(super) struct PointDrag {
     track: usize,
+    lane: usize,
     target: AutomationTarget,
     scale: Scale,
     index: usize,
@@ -48,10 +110,9 @@ pub(super) fn target_name(track: &Track, target: AutomationTarget) -> String {
     }
 }
 
-/// The name of a target with the send or the insert it belongs to.
-fn full_name(project: &Project, track: &Track, target: AutomationTarget) -> String {
-    let name = target_name(track, target);
-    let owner = match target {
+/// The receiver of the send, or the insert, that a target belongs to.
+fn owner_name(project: &Project, track: &Track, target: AutomationTarget) -> Option<String> {
+    match target {
         AutomationTarget::SendLevel(bus) | AutomationTarget::SendMute(bus) => {
             project.bus(bus).map(|bus| bus.name.clone())
         }
@@ -63,10 +124,16 @@ fn full_name(project: &Project, track: &Track, target: AutomationTarget) -> Stri
             })
         }
         _ => None,
-    };
-    owner.map_or(name.clone(), |owner| {
-        format!("{} · {name}", theme::elide(&owner, 24))
-    })
+    }
+}
+
+/// The name of a target with what it belongs to.
+fn full_name(project: &Project, track: &Track, target: AutomationTarget) -> String {
+    let name = target_name(track, target);
+    match owner_name(project, track, target) {
+        Some(owner) => format!("{} · {name}", theme::elide(&owner, 24)),
+        None => name,
+    }
 }
 
 fn plugin_of(track: &Track, target: AutomationTarget) -> Option<&ClapInsert> {
@@ -139,21 +206,51 @@ fn automated_switches(track: &Track) -> impl Iterator<Item = AutomationTarget> {
 }
 
 /// What a channel shows, with its scale. Its send or its insert may be gone.
-fn shown_target(track: &Track, channel: &Channel) -> (AutomationTarget, Scale) {
-    let target = channel.automation.get();
+fn shown_target(track: &Track, channel: &Channel, lane: usize) -> (AutomationTarget, Scale) {
+    let target = match lane.checked_sub(1) {
+        None => Some(channel.automation.get()),
+        Some(lane) => channel.lanes.borrow().get(lane).map(|lane| lane.target),
+    };
+    let target = target.unwrap_or(AutomationTarget::Volume);
     match track.scale(target) {
         Some(scale) => (target, scale),
         None => (AutomationTarget::Volume, Scale::Fader),
     }
 }
 
-/// Where the bypass and the parameters of an insert are after it went from one place to
-/// another, or away.
+/// Everything of a track that has a line, the mixer first.
+fn drawn_targets(track: &Track) -> Vec<AutomationTarget> {
+    let mut targets = vec![
+        AutomationTarget::Volume,
+        AutomationTarget::Pan,
+        AutomationTarget::Mute,
+        AutomationTarget::Solo,
+    ];
+    for send in &track.routing.sends {
+        targets.push(AutomationTarget::SendLevel(send.target));
+        targets.push(AutomationTarget::SendMute(send.target));
+    }
+    for (insert, item) in track.routing.inserts.iter().enumerate() {
+        targets.push(AutomationTarget::Bypass { insert });
+        let ids = item.automation.keys();
+        targets.extend(ids.map(|&id| AutomationTarget::Parameter { insert, id }));
+    }
+    targets.retain(|&target| {
+        track.scale(target).is_some()
+            && track
+                .curve(target)
+                .is_some_and(|curve| !curve.points.is_empty())
+    });
+    targets
+}
+
+/// Where the bypass and the parameters of an insert are after it went from one
+/// place to another. None after it went away.
 pub(super) fn follow_insert(
     target: AutomationTarget,
     from: usize,
     to: Option<usize>,
-) -> AutomationTarget {
+) -> Option<AutomationTarget> {
     let place = |insert: usize| {
         if insert == from {
             return to;
@@ -161,7 +258,7 @@ pub(super) fn follow_insert(
         let closed = insert - usize::from(insert > from);
         Some(closed + usize::from(to.is_some_and(|to| closed >= to)))
     };
-    let moved = match target {
+    match target {
         AutomationTarget::Parameter { insert, id } => {
             place(insert).map(|insert| AutomationTarget::Parameter { insert, id })
         }
@@ -169,30 +266,46 @@ pub(super) fn follow_insert(
             place(insert).map(|insert| AutomationTarget::Bypass { insert })
         }
         _ => Some(target),
-    };
-    moved.unwrap_or(AutomationTarget::Volume)
-}
-
-fn y_of(height: f32, row: f32) -> f32 {
-    TOP + (1. - height) * (row - TOP - BOTTOM)
-}
-
-fn height_of(target: AutomationTarget, y: f32, row: f32) -> f32 {
-    let rest = match target {
-        AutomationTarget::Volume | AutomationTarget::SendLevel(_) => Some(Scale::Fader.height(1.)),
-        AutomationTarget::Pan => Some(0.5),
-        _ => None,
-    };
-    if let Some(rest) = rest.filter(|rest| (y - y_of(*rest, row)).abs() < CATCH) {
-        return rest;
     }
-    (1. - (y - TOP) / (row - TOP - BOTTOM)).clamp(0., 1.)
 }
 
 impl Channel {
+    /// The further lanes that have something to show. What one of them
+    /// automates may be gone, and come back when that is undone.
+    fn further_lanes(&self, track: &Track) -> Vec<usize> {
+        let lanes = self.lanes.borrow();
+        let shown = lanes.iter().enumerate();
+        shown
+            .filter(|(_, lane)| track.scale(lane.target).is_some())
+            .map(|(index, _)| index + 1)
+            .collect()
+    }
+    /// Let all lanes show what `follow` makes of their targets.
+    pub(super) fn retarget(&self, follow: impl Fn(AutomationTarget) -> Option<AutomationTarget>) {
+        let first = follow(self.automation.get());
+        self.automation
+            .set(first.unwrap_or(AutomationTarget::Volume));
+        self.lanes
+            .borrow_mut()
+            .retain_mut(|lane| match follow(lane.target) {
+                Some(target) => {
+                    lane.target = target;
+                    true
+                }
+                None => false,
+            });
+    }
     /// Show what the arrangement automates, unless the mixer has a text for it.
     fn show_other(&self, track: &Track, frame: f64) {
-        let (target, scale) = shown_target(track, self);
+        for lane in &*self.lanes.borrow() {
+            if let Some(scale) = track.scale(lane.target) {
+                let text = value_text(lane.target, scale, value_at(track, lane.target, frame));
+                if lane.text.get() != text {
+                    lane.text.set(text);
+                }
+            }
+        }
+        let (target, scale) = shown_target(track, self, 0);
         if !matches!(target, AutomationTarget::Volume | AutomationTarget::Pan) {
             let text = value_text(target, scale, value_at(track, target, frame));
             if self.parameter_text.get() != text {
@@ -318,14 +431,129 @@ impl Daw {
         name.is_some()
     }
 
-    fn lane_target(&self, track: usize) -> (AutomationTarget, Scale) {
+    fn lane_target(&self, track: usize, lane: usize) -> (AutomationTarget, Scale) {
         let m = self.model.borrow();
-        shown_target(&m.project.tracks[track], &m.channels[track])
+        shown_target(&m.project.tracks[track], &m.channels[track], lane)
     }
-    /// Let the arrangement show the automation of a target.
-    fn show_target(&self, track: usize, target: AutomationTarget) {
+    fn further_height(&self) -> f32 {
+        (self.row.get() * LANE_SHARE).clamp(LANE_MIN, LANE_MAX)
+    }
+    fn band(&self, lane: usize) -> Band {
+        if lane == 0 {
+            Band {
+                top: TOP,
+                height: self.row.get(),
+            }
+        } else {
+            Band {
+                top: LANE_TOP,
+                height: self.further_height(),
+            }
+        }
+    }
+    /// The lanes under a track that are shown now.
+    pub(super) fn shown_lanes(&self, track: usize) -> Vec<usize> {
+        let m = self.model.borrow();
+        match (m.project.tracks.get(track), m.channels.get(track)) {
+            (Some(track), Some(channel)) if self.automation_shown.get() => {
+                channel.further_lanes(track)
+            }
+            _ => vec![],
+        }
+    }
+    /// The height of a track with its lanes.
+    pub(super) fn track_height(&self, track: usize) -> f32 {
+        self.row.get() + self.shown_lanes(track).len() as f32 * self.further_height()
+    }
+    /// What all lanes show, to be placed again after tracks have moved.
+    pub(super) fn take_lanes(&self) -> Vec<Lanes> {
+        let m = self.model.borrow();
+        let lanes = m.channels.iter().map(|channel| Lanes {
+            first: channel.automation.get(),
+            further: channel.lanes.borrow().clone(),
+        });
+        lanes.collect()
+    }
+    /// Give each track the lanes of the one that was at `from` before.
+    pub(super) fn place_lanes(&self, lanes: &[Lanes], from: impl Fn(usize) -> Option<usize>) {
+        for (index, channel) in self.model.borrow().channels.iter().enumerate() {
+            let lanes = from(index).and_then(|from| lanes.get(from));
+            let lanes = lanes.cloned().unwrap_or_default();
+            channel.automation.set(lanes.first);
+            // Every lane has its own text.
+            let further = lanes.further.iter().map(|lane| Lane::new(lane.target));
+            *channel.lanes.borrow_mut() = further.collect();
+        }
+        self.refresh(true);
+    }
+    /// Open a lane for what is automated but not shown yet, or else for the next
+    /// control of the mixer.
+    pub(super) fn add_lane(&self, track: usize) {
+        self.cancel_point_drag();
+        {
+            let m = self.model.borrow();
+            let (Some(item), Some(channel)) = (m.project.tracks.get(track), m.channels.get(track))
+            else {
+                return;
+            };
+            let mut shown = vec![shown_target(item, channel, 0).0];
+            shown.extend(channel.lanes.borrow().iter().map(|lane| lane.target));
+            let mixer = [
+                AutomationTarget::Volume,
+                AutomationTarget::Pan,
+                AutomationTarget::Mute,
+                AutomationTarget::Solo,
+            ];
+            let mut next = drawn_targets(item).into_iter().chain(mixer);
+            let target = next.find(|target| !shown.contains(target));
+            let lane = Lane::new(target.unwrap_or(AutomationTarget::Volume));
+            channel.lanes.borrow_mut().push(lane);
+        }
+        self.refresh(true);
+    }
+    fn close_lane(&self, track: usize, lane: usize) {
+        self.cancel_point_drag();
         if let Some(channel) = self.model.borrow().channels.get(track) {
-            channel.automation.set(target);
+            let mut lanes = channel.lanes.borrow_mut();
+            if (1..=lanes.len()).contains(&lane) {
+                lanes.remove(lane - 1);
+            }
+        }
+        self.automation_choice.set(None);
+        self.refresh(true);
+    }
+    /// Show every line of a track, or only the lane over its regions.
+    fn show_lanes(&self, track: usize, all: bool) {
+        self.cancel_point_drag();
+        {
+            let m = self.model.borrow();
+            let (item, channel) = (&m.project.tracks[track], &m.channels[track]);
+            let mut lanes = channel.lanes.borrow_mut();
+            if all {
+                let first = shown_target(item, channel, 0).0;
+                for target in drawn_targets(item) {
+                    if target != first && !lanes.iter().any(|lane| lane.target == target) {
+                        lanes.push(Lane::new(target));
+                    }
+                }
+            } else {
+                lanes.clear();
+            }
+        }
+        self.automation_choice.set(None);
+        self.refresh(true);
+    }
+    /// Let a lane show the automation of a target.
+    fn show_target(&self, track: usize, lane: usize, target: AutomationTarget) {
+        if let Some(channel) = self.model.borrow().channels.get(track) {
+            match lane.checked_sub(1) {
+                None => channel.automation.set(target),
+                Some(lane) => {
+                    if let Some(lane) = channel.lanes.borrow_mut().get_mut(lane) {
+                        lane.target = target;
+                    }
+                }
+            }
         }
         self.automation_choice.set(None);
         self.refresh(true);
@@ -337,15 +565,22 @@ impl Daw {
             * f64::from(self.timeline_width())) as f32
     }
 
-    pub(super) fn point_press(&self, track: usize, at: Point, clicks: u32, keys: KeyModifiers) {
+    pub(super) fn point_press(
+        &self,
+        track: usize,
+        lane: usize,
+        at: Point,
+        clicks: u32,
+        keys: KeyModifiers,
+    ) {
         if self.busy() || track >= self.model.borrow().project.tracks.len() {
             return;
         }
         self.finish_mix();
         self.focus.set(true);
         self.choose(track, None);
-        let (target, scale) = self.lane_target(track);
-        let row = self.row.get();
+        let (target, scale) = self.lane_target(track, lane);
+        let band = self.band(lane);
         let points = {
             let m = self.model.borrow();
             m.project.tracks[track]
@@ -353,7 +588,7 @@ impl Daw {
                 .map_or_else(Vec::new, |curve| curve.points.clone())
         };
         let distance = |point: &AutomationPoint| {
-            let y = y_of(scale.height(point.value), row);
+            let y = band.y_of(scale.height(point.value));
             (self.lane_x(point.at) - at.x).hypot(y - at.y)
         };
         let hit = (0..points.len())
@@ -393,11 +628,11 @@ impl Daw {
         let index = hit.unwrap_or_else(|| {
             // On the line, a new point changes nothing until it is moved.
             let current = curve.value_at(scale, frame as f64).unwrap_or(resting);
-            let near = (y_of(scale.height(current), row) - at.y).abs() <= NEAR;
+            let near = (band.y_of(scale.height(current)) - at.y).abs() <= NEAR;
             let value = if near {
                 current
             } else {
-                scale.value(height_of(target, at.y, row))
+                scale.value(band.height_of(target, at.y))
             };
             let index = curve.points.partition_point(|point| point.at <= frame);
             curve.enabled = true;
@@ -409,6 +644,7 @@ impl Daw {
         drop(m);
         *self.point_drag.borrow_mut() = Some(PointDrag {
             track,
+            lane,
             target,
             scale,
             index,
@@ -428,7 +664,7 @@ impl Daw {
             return true;
         }
         drag.moved = true;
-        let row = self.row.get();
+        let band = self.band(drag.lane);
         let rate = f64::from(self.model.borrow().project.sample_rate);
         let frame = (self.time_at(at.x) * rate).round() as u64;
         {
@@ -442,7 +678,7 @@ impl Daw {
             let to = points.get(drag.index + 1).map_or(u64::MAX, |next| next.at);
             points[drag.index] = AutomationPoint {
                 at: frame.clamp(from, to),
-                value: drag.scale.value(height_of(drag.target, at.y, row)),
+                value: drag.scale.value(band.height_of(drag.target, at.y)),
             };
         }
         self.refresh(false);
@@ -484,21 +720,38 @@ impl Daw {
         true
     }
 
-    /// The part of a track header that sets what is automated.
-    pub(super) fn automation_controls(&self, index: usize) -> AnyView {
+    /// The part of a track header that sets what a lane automates.
+    pub(super) fn automation_controls(&self, index: usize, lane: usize) -> AnyView {
         let m = self.model.borrow();
         let track = &m.project.tracks[index];
         let channel = &m.channels[index];
-        let (target, _) = shown_target(track, channel);
+        let (target, _) = shown_target(track, channel, lane);
         let name = target_name(track, target);
         let full = full_name(&m.project, track, target);
-        let lane = track.curve(target);
-        let drawn = lane.is_some_and(|lane| !lane.points.is_empty());
-        let on = drawn && lane.is_some_and(|lane| lane.enabled);
+        let curve = track.curve(target);
+        let drawn = curve.is_some_and(|curve| !curve.points.is_empty());
+        let on = drawn && curve.is_some_and(|curve| curve.enabled);
+        // The first lane goes by the name of its track.
+        let of = match lane {
+            0 => track.name.clone(),
+            _ => format!("lane {lane} of {}", track.name),
+        };
         let (read, open, menu) = (self.clone(), self.clone(), self.clone());
+        let change = self.clone();
+        let (icon, help) = if lane == 0 {
+            (Icon::Plus, "Show another lane")
+        } else {
+            (Icon::X, "Close this lane. Its automation stays")
+        };
+        let text = match (lane.checked_sub(1), target) {
+            (Some(lane), _) => channel.lanes.borrow()[lane].text.clone(),
+            (None, AutomationTarget::Volume) => channel.gain_text.clone(),
+            (None, AutomationTarget::Pan) => channel.pan_text.clone(),
+            _ => channel.parameter_text.clone(),
+        };
         let shown = self.automation_choice.bind_map(
-            move |current| *current == Some(index),
-            move |current, on| *current = on.then_some(index),
+            move |current| *current == Some((index, lane)),
+            move |current, on| *current = on.then_some((index, lane)),
         );
         AnyView::new(
             row! {
@@ -511,50 +764,141 @@ impl Daw {
                         });
                     }
                 })
-                .frame(42., 22.)
+                .frame(38., 22.)
                 .help("Read the automation. Otherwise the mixer sets the value")
-                .accessibility_label(format!("Automation of {}", track.name)),
+                .accessibility_label(format!("Automation of {of}")),
                 row! {
-                    Text::new(theme::elide(&name, 11)).font_size(11.),
+                    Text::new(theme::elide(&name, 10)).font_size(11.),
                     Spacer::new(),
                     IconView::new(Icon::ChevronDown)
                         .size(IconSize::Small)
                         .color(SystemColor::TextSecondary)
                 }
                 .padding_insets(EdgeInsets::new(8., 0., 5., 0.))
-                .frame(86., 22.)
+                .frame(80., 22.)
                 .background(SystemColor::Text.with_opacity(0.05))
                 .clip_radius(theme::CONTROL_RADIUS)
                 .help(full)
-                .on_click(move || open.automation_choice.set(Some(index)))
-                .accessibility_label(format!("Automated value of {}", track.name))
-                .popover(shown, move || menu.target_menu(index)),
-                Text::from_state(match target {
-                    AutomationTarget::Volume => channel.gain_text.clone(),
-                    AutomationTarget::Pan => channel.pan_text.clone(),
-                    _ => channel.parameter_text.clone(),
-                })
-                .font_size(10.)
-                .monospaced_digits()
-                .tone(TextTone::Secondary)
-                .alignment(Alignment::Trailing)
-                .frame(50., 22.)
+                .on_click(move || open.automation_choice.set(Some((index, lane))))
+                .accessibility_label(format!("Automated value of {of}"))
+                .popover(shown, move || menu.target_menu(index, lane)),
+                Text::from_state(text)
+                    .font_size(10.)
+                    .monospaced_digits()
+                    .tone(TextTone::Secondary)
+                    .alignment(Alignment::Trailing)
+                    .frame(43., 22.),
+                Button::icon_only(icon)
+                    .icon_size(IconSize::Pixels(11))
+                    .header_style()
+                    .on_click(move || if lane == 0 {
+                        change.add_lane(index);
+                    } else {
+                        change.close_lane(index, lane);
+                    })
+                    .frame(18., 22.)
+                    .help(help)
+                    .accessibility_label(match lane {
+                        0 => format!("Add a lane to {of}"),
+                        _ => format!("Close {of}"),
+                    })
             }
-            .spacing(5.),
+            .spacing(3.),
+        )
+    }
+
+    /// A further lane under the regions of a track.
+    pub(super) fn lane_row(&self, index: usize, lane: usize, width: f32) -> AnyView {
+        let height = self.further_height();
+        let (name, owner, selected) = {
+            let m = self.model.borrow();
+            let track = &m.project.tracks[index];
+            let (target, _) = shown_target(track, &m.channels[index], lane);
+            (
+                track.name.clone(),
+                owner_name(&m.project, track, target),
+                index == m.selected && m.selected_bus.is_none(),
+            )
+        };
+        let fill: AdaptiveColor = if selected {
+            theme::selection()
+        } else {
+            Color::CLEAR.into()
+        };
+        let select = self.clone();
+        let mut parts: Vec<Box<dyn View>> = vec![];
+        if let Some(owner) = owner {
+            parts.push(Box::new(
+                theme::caption(theme::elide(&owner, 34)).font_size(10.),
+            ));
+        }
+        parts.push(Box::new(self.automation_controls(index, lane)));
+        let header = row! {
+            Rectangle::new().fill(theme::track_color(index)).frame(3., height),
+            VStack::new(parts)
+            .spacing(3.)
+            .alignment(Alignment::Leading)
+            .padding_insets(EdgeInsets::new(9., 0., 10., 0.))
+        }
+        .spacing(0.)
+        .padding_insets(EdgeInsets::new(6., 0., 0., 0.))
+        .frame(HEADER, height)
+        .background(fill)
+        .on_click(move || select.choose(index, None));
+        let (start, span) = (self.view_start.get(), self.view_span.get());
+        let mut layers = self.automation_layers(index, lane, width);
+        layers.push(Box::new(
+            arrange::playhead(self.playhead.clone(), start, span, false).frame(width, height),
+        ));
+        let zoom = self.clone();
+        layers.push(Box::new(PointerWatch::layer(
+            Size::new(width, height),
+            move |at, up, modifiers| zoom.wheel_zoom(at.x, up, modifiers),
+            |_| {},
+        )));
+        let s = self.clone();
+        let body = ZStack::new(layers)
+            .alignment(Alignment::TopLeading)
+            .frame(width, height)
+            .clip()
+            .on_drag_gesture(
+                DragGesture::new().minimum_distance(0.),
+                move |drag| match drag.phase {
+                    GesturePhase::Started => {
+                        let clicks = drag.click_count as u32;
+                        s.point_press(index, lane, drag.start, clicks, drag.modifiers);
+                    }
+                    GesturePhase::Moved => {
+                        s.point_move(drag.location);
+                    }
+                    GesturePhase::Ended => {
+                        s.point_release();
+                    }
+                    _ => {
+                        s.cancel_point_drag();
+                    }
+                },
+            )
+            .context_menu(self.automation_menu(index, lane))
+            .accessibility_label(format!("Lane {lane} of {name}"));
+        AnyView::new(
+            row! { header, body }
+                .spacing(0.)
+                .frame(HEADER + width, height),
         )
     }
 
     /// What can be automated: the mixer, the sends, the bypass and the parameters
     /// that already are, and the way to those of each plug-in.
-    fn target_menu(&self, index: usize) -> Menu {
+    fn target_menu(&self, index: usize, lane: usize) -> Menu {
         let m = self.model.borrow();
         let track = &m.project.tracks[index];
-        let (current, _) = shown_target(track, &m.channels[index]);
+        let (current, _) = shown_target(track, &m.channels[index], lane);
         let choice = |target| {
             let s = self.clone();
             MenuItemContent::new(theme::elide(&full_name(&m.project, track, target), 40))
                 .checked(current == target)
-                .callback(move || s.show_target(index, target))
+                .callback(move || s.show_target(index, lane, target))
         };
         let mut items: Vec<_> = [
             AutomationTarget::Volume,
@@ -606,7 +950,7 @@ impl Daw {
                         s.automation_choice.set(None);
                         s.clear_control_focus();
                         s.plugin_query.set(String::new());
-                        s.dialog.set(Dialog::ParameterPicker(index, insert));
+                        s.dialog.set(Dialog::ParameterPicker(index, lane, insert));
                     },
                 )
             })
@@ -620,7 +964,7 @@ impl Daw {
 
     /// The parameters of a plug-in, to choose the one to automate.
     pub(super) fn parameter_picker_sheet(&self) -> AnyView {
-        let Dialog::ParameterPicker(index, insert) = self.dialog.get() else {
+        let Dialog::ParameterPicker(index, lane, insert) = self.dialog.get() else {
             return AnyView::new(Spacer::new().frame(1., 1.));
         };
         let width = 420.;
@@ -663,7 +1007,7 @@ impl Daw {
                     .frame_width(width - 60.)
                     .on_click(move || {
                         s.dialog.set(Dialog::None);
-                        s.show_target(index, target);
+                        s.show_target(index, lane, target);
                     })
                     .accessibility_label(format!("Automate {name}")),
                 ) as Box<dyn View>
@@ -698,43 +1042,74 @@ impl Daw {
         ))
     }
 
-    /// The line and the points of a track, over its regions.
-    pub(super) fn automation_layers(&self, index: usize, width: f32) -> Vec<Box<dyn View>> {
-        let row = self.row.get();
+    /// The line and the points of a lane. The first one is over the regions.
+    pub(super) fn automation_layers(
+        &self,
+        index: usize,
+        lane: usize,
+        width: f32,
+    ) -> Vec<Box<dyn View>> {
+        let band = self.band(lane);
+        let further = lane > 0;
         let m = self.model.borrow();
         let track = &m.project.tracks[index];
-        let (target, scale) = shown_target(track, &m.channels[index]);
-        let lane = track.curve(target).filter(|curve| !curve.points.is_empty());
-        let active = lane.is_some_and(|lane| lane.enabled);
-        let points: Vec<Point> = lane.map_or_else(Vec::new, |lane| {
+        let (target, scale) = shown_target(track, &m.channels[index], lane);
+        let curve = track.curve(target).filter(|curve| !curve.points.is_empty());
+        let active = curve.is_some_and(|curve| curve.enabled);
+        let points: Vec<Point> = curve.map_or_else(Vec::new, |curve| {
             let place = |p: &AutomationPoint| {
-                Point::new(self.lane_x(p.at), y_of(scale.height(p.value), row))
+                Point::new(self.lane_x(p.at), band.y_of(scale.height(p.value)))
             };
-            lane.points.iter().map(place).collect()
+            curve.points.iter().map(place).collect()
         });
-        let resting = y_of(scale.height(own_value(track, target)), row);
+        let resting = band.y_of(scale.height(own_value(track, target)));
         let held = self
             .point_drag
             .borrow()
             .as_ref()
-            .filter(|drag| drag.track == index)
+            .filter(|drag| drag.track == index && drag.lane == lane)
             .map(|drag| drag.index);
         let label = held.and_then(|held| {
-            let value = lane?.points.get(held)?.value;
+            let value = curve?.points.get(held)?.value;
             Some((points[held], value_text(target, scale, value)))
         });
-        let texts: Vec<String> = lane.map_or_else(Vec::new, |lane| {
+        let texts: Vec<String> = curve.map_or_else(Vec::new, |curve| {
             let text = |p: &AutomationPoint| value_text(target, scale, p.value);
-            lane.points.iter().map(text).collect()
+            curve.points.iter().map(text).collect()
         });
+        let (start, span) = (self.view_start.get(), self.view_span.get());
+        let step = self.time_format.get().step(
+            span,
+            m.project.tempo,
+            m.project.sample_rate,
+            m.project.time_signature,
+        );
         let color = theme::track_color(index);
         let line = Drawing::new(move |ctx, size| {
             let palette = ColorPalette::current();
-            // The waveform steps back behind the line.
-            ctx.fill_rect(
-                Rect::from_xywh(0., NAMES, size.width, size.height - NAMES),
-                palette.background().with_opacity(0.6),
-            );
+            if further {
+                // The same grid as behind the regions.
+                let first = (start / step).floor() as i64;
+                for tick in first..=first + 12 {
+                    let x = ((tick as f64 * step - start) / span) as f32 * size.width;
+                    if x >= 0. && x <= size.width {
+                        ctx.fill_rect(
+                            Rect::from_xywh(x, 0., 1., size.height),
+                            palette.divider().with_opacity(0.5),
+                        );
+                    }
+                }
+                ctx.fill_rect(
+                    Rect::from_xywh(0., size.height - 1., size.width, 1.),
+                    palette.divider(),
+                );
+            } else {
+                // The waveform steps back behind the line.
+                ctx.fill_rect(
+                    Rect::from_xywh(0., NAMES, size.width, size.height - NAMES),
+                    palette.background().with_opacity(0.6),
+                );
+            }
             let color = color.resolve(&palette);
             // Without points this is only where the control of the mixer is.
             let ink = if active {
@@ -743,6 +1118,7 @@ impl Daw {
                 palette.text_primary().with_opacity(0.22)
             };
             let base = size.height - BASE;
+            let names = if further { 0. } else { NAMES };
             // The visible part of the line. Far ends would lose precision.
             let mut shown: Vec<Point> = Vec::new();
             let mut from = Point::new(0., points.first().map_or(resting, |p| p.y));
@@ -796,13 +1172,13 @@ impl Daw {
                 let next = points.get(place + 1).map_or(f32::MAX, |next| next.x);
                 if next - point.x > LABEL && held != Some(place) {
                     let above = point.y - 15.;
-                    let y = if above > NAMES { above } else { point.y + 5. };
+                    let y = if above > names { above } else { point.y + 5. };
                     ctx.draw_text(Point::new(point.x + 6., y), &*texts[place], ink, 9.);
                 }
             }
         })
         .accessibility_hidden(true)
-        .frame(width, row);
+        .frame(width, band.height);
         let mut layers: Vec<Box<dyn View>> = vec![Box::new(line)];
         if let Some((at, text)) = label {
             let x = if at.x > width - 80. {
@@ -823,8 +1199,9 @@ impl Daw {
         layers
     }
 
-    pub(super) fn automation_menu(&self, index: usize) -> Menu {
-        let (target, _) = self.lane_target(index);
+    pub(super) fn automation_menu(&self, index: usize, lane: usize) -> Menu {
+        let (target, _) = self.lane_target(index, lane);
+        let further = !self.shown_lanes(index).is_empty();
         let (drawn, name) = {
             let m = self.model.borrow();
             let track = &m.project.tracks[index];
@@ -835,6 +1212,7 @@ impl Daw {
             )
         };
         let (clear, hide) = (self.clone(), self.clone());
+        let (add, all, one) = (self.clone(), self.clone(), self.clone());
         Menu::new(vec![
             MenuItemContent::new(format!("Delete {} automation", theme::elide(&name, 32)))
                 .enabled(drawn)
@@ -844,6 +1222,13 @@ impl Daw {
                         Ok(())
                     })
                 }),
+            MenuItemContent::separator(),
+            MenuItemContent::new("Add lane").callback(move || add.add_lane(index)),
+            MenuItemContent::new("Show all automation of the track")
+                .callback(move || all.show_lanes(index, true)),
+            MenuItemContent::new("Close further lanes")
+                .enabled(further)
+                .callback(move || one.show_lanes(index, false)),
             MenuItemContent::separator(),
             MenuItemContent::new("Hide automation")
                 .shortcut("A")

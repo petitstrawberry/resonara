@@ -1222,7 +1222,7 @@ fn a_parameter_is_chosen_and_drawn_and_follows_its_insert() {
     };
     let at = item(&ui, "First…");
     ui.click_at(at);
-    assert!(s.dialog.get() == Dialog::ParameterPicker(0, 0));
+    assert!(s.dialog.get() == Dialog::ParameterPicker(0, 0, 0));
     ui.settle();
     ui.click("Automate Threshold");
     assert!(s.dialog.get() == Dialog::None);
@@ -1360,6 +1360,76 @@ fn switches_and_sends_are_automated_and_their_controls_follow() {
     s.edit_send(target, 0, routing::SendEdit::Remove);
     ui.settle();
     assert!(ui.has("Automated value of Track 0"));
+}
+
+#[test]
+fn a_track_shows_several_lanes_of_automation() {
+    use resonara_core::AutomationTarget::{Mute, Pan, Volume};
+    let mut p = project();
+    let mut more = p.tracks[0].clone();
+    more.name = "Last".into();
+    p.tracks.push(more);
+    let s = Daw::new(p);
+    s.panel_visible.set(false);
+    let mut ui = Screen::new(&s, WIDE);
+    s.toggle_automation();
+    ui.settle();
+    let row = s.row.get();
+    let below = |ui: &Screen| ui.one("Regions of Track 1").bounds.origin.y;
+    let first = ui.one("Regions of Track 0").bounds;
+    assert_eq!(below(&ui), first.origin.y + row);
+    ui.click("Add a lane to Track 0");
+    ui.click("Add a lane to Track 0");
+    let targets = |s: &Daw, track: usize| {
+        let m = s.model.borrow();
+        let lanes = m.channels[track].lanes.borrow();
+        lanes.iter().map(|lane| lane.target).collect::<Vec<_>>()
+    };
+    assert_eq!(targets(&s, 0), [Pan, Mute]);
+    assert_eq!(below(&ui), first.origin.y + s.track_height(0));
+    assert!(s.track_height(0) > row + 100.);
+    assert_eq!(s.track_height(1), row);
+
+    // Each lane draws its own line, from its top to its bottom.
+    let lane = |ui: &Screen, lane: usize| ui.one(&format!("Lane {lane} of Track 0")).bounds;
+    let b = lane(&ui, 1);
+    assert_eq!(b.origin.y, first.origin.y + row);
+    ui.press(Point::new(b.origin.x + 200., b.origin.y + 20.));
+    ui.drag_to(Point::new(b.origin.x + 210., b.origin.y + b.size.height));
+    ui.release(Point::new(b.origin.x + 210., b.origin.y + b.size.height));
+    let b = lane(&ui, 2);
+    ui.click_at(Point::new(b.origin.x + 100., b.origin.y + 10.));
+    let values = |s: &Daw, target| -> Vec<f32> {
+        let m = s.model.borrow();
+        let curve = m.project.tracks[0].curve(target);
+        curve.map_or(vec![], |c| c.points.iter().map(|p| p.value).collect())
+    };
+    assert!(values(&s, Volume).is_empty());
+    assert_eq!(values(&s, Pan), [-1.]);
+    assert_eq!(values(&s, Mute), [1.]);
+    ui.click("Automation of lane 2 of Track 0");
+    assert!(!s.is_on(&s.model.borrow().project.tracks[0], Mute));
+
+    // Lanes go with their track, and those of a new one are its own.
+    s.move_track(0, 1);
+    assert_eq!((targets(&s, 0), targets(&s, 1)), (vec![], vec![Pan, Mute]));
+    s.add_track(Some(0));
+    assert_eq!((targets(&s, 1), targets(&s, 2)), (vec![], vec![Pan, Mute]));
+    s.delete(true);
+    s.move_track(1, 0);
+    assert_eq!((targets(&s, 0), targets(&s, 1)), (vec![Pan, Mute], vec![]));
+    ui.settle();
+    // Closing a lane keeps its line, which is found again.
+    ui.click("Close lane 1 of Track 0");
+    assert_eq!(targets(&s, 0), [Mute]);
+    assert_eq!(values(&s, Pan), [-1.]);
+    ui.click("Add a lane to Track 0");
+    assert_eq!(targets(&s, 0), [Mute, Pan]);
+    ui.key(KeyCode::Char('a'));
+    assert_eq!(s.track_height(0), s.row.get());
+    assert!(ui.all("Lane 1 of Track 0").is_empty());
+    ui.key(KeyCode::Char('a'));
+    assert_eq!(targets(&s, 0), [Mute, Pan]);
 }
 
 #[test]

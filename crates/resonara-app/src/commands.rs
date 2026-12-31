@@ -287,11 +287,13 @@ impl Daw {
         }
         // Plugin windows know their insert by the place of its track.
         self.close_native_editors();
+        let lanes = self.take_lanes();
         self.edit("Move track", |m| {
             m.project.move_track(from, to);
             m.selected = place_after_move(m.selected, from, to);
             Ok(())
         });
+        self.place_lanes(&lanes, |i| Some(place_after_move(i, to, from)));
     }
 
     /// Whether files over the window could be imported now.

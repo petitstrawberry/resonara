@@ -98,7 +98,7 @@ enum Dialog {
     ClapEditor(RoutingTarget, usize),
     ClapPicker(RoutingTarget),
     /// Of an insert of a track, for its automation.
-    ParameterPicker(usize, usize),
+    ParameterPicker(usize, usize, usize),
     SendPicker(RoutingTarget, Option<usize>),
     SidechainPicker(RoutingTarget, usize),
     SendActions(RoutingTarget, usize),
@@ -141,8 +141,10 @@ struct Channel {
     pan_text: State<String>,
     /// The value of the automated parameter that the arrangement shows.
     parameter_text: State<String>,
-    /// Which automation the arrangement shows.
+    /// Which automation the arrangement shows over the regions.
     automation: State<resonara_core::AutomationTarget>,
+    /// The lanes under the track.
+    lanes: RefCell<Vec<automation::Lane>>,
     dragging_gain: State<bool>,
     dragging_pan: State<bool>,
     canvas: SgfxCanvasHandle,
@@ -225,7 +227,7 @@ struct Daw {
     dialog: State<Dialog>,
     automation_shown: State<bool>,
     /// The track whose automated value is being chosen.
-    automation_choice: State<Option<usize>>,
+    automation_choice: State<Option<(usize, usize)>>,
     /// The project frame whose automation the controls show, and the switches
     /// that it sets there.
     automation_frame: Rc<Cell<f64>>,
@@ -1224,6 +1226,7 @@ impl Daw {
             self.fail("Select an audio track to duplicate");
             return;
         }
+        let (lanes, at) = (self.take_lanes(), self.model.borrow().selected + 1);
         self.edit("Duplicate track", |m| {
             let mut t = m
                 .project
@@ -1237,6 +1240,9 @@ impl Daw {
             m.clip = None;
             Ok(())
         });
+        if self.model.borrow().project.tracks.len() > lanes.len() {
+            self.place_lanes(&lanes, |i| Some(i - usize::from(i >= at)));
+        }
     }
     fn delete(&self, track: bool) {
         if self.model.borrow().selected_bus.is_some() {
@@ -1244,6 +1250,7 @@ impl Daw {
                 .set("Use Delete bus in the inspector to remove this bus".into());
             return;
         }
+        let (lanes, at) = (self.take_lanes(), self.model.borrow().selected);
         self.edit(
             if track {
                 "Delete track"
@@ -1274,6 +1281,9 @@ impl Daw {
                 Ok(())
             },
         );
+        if self.model.borrow().project.tracks.len() < lanes.len() {
+            self.place_lanes(&lanes, |i| Some(i + usize::from(i >= at)));
+        }
     }
     fn trim_range(&self) {
         if self.model.borrow().selected_bus.is_some() {
@@ -1954,6 +1964,9 @@ impl Daw {
                         },
                     );
                     if out.action == FileAction::Open {
+                        for channel in &m.channels {
+                            channel.retarget(|_| None);
+                        }
                         if let Some(history) = m.undo.last_mut() {
                             history.restore_path = true;
                         }
