@@ -14,6 +14,7 @@ struct Face {
     dragging: bool,
     hovered: bool,
     focus_ring: bool,
+    color: Color,
 }
 
 fn draw(ctx: &mut PaintContext<'_>, size: Size, face: &Face) {
@@ -27,7 +28,7 @@ fn draw(ctx: &mut PaintContext<'_>, size: Size, face: &Face) {
     ctx.stroke_arc(center, ring, start, sweep, line, ink.with_opacity(0.13));
     let filled = sweep * face.fraction;
     if filled > 0.001 {
-        ctx.stroke_arc(center, ring, start, filled, line, ink.with_opacity(0.5));
+        ctx.stroke_arc(center, ring, start, filled, line, face.color);
     }
     let body = outside - line - 3.;
     let lift = match (face.dragging, face.hovered) {
@@ -57,6 +58,7 @@ pub fn knob(
     name: &str,
     value: Binding<f64>,
     opened: f64,
+    color: Color,
     diameter: f32,
 ) -> impl View + Clone + use<> {
     ValueControl::new(value, 0.0..=1.0)
@@ -72,6 +74,7 @@ pub fn knob(
                 dragging: state.dragging,
                 hovered: state.hovered,
                 focus_ring: state.focus_ring,
+                color,
             };
             Drawing::of(face, draw)
                 .paint_outsets(EdgeInsets::all(5.))

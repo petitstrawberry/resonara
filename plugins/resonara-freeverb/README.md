@@ -7,6 +7,13 @@ ScarletUI editor. Package/file name: `resonara-freeverb`; display name:
 ## Use
 
 Choose an empty Insert → **Resonara Freeverb**, then open that slot’s editor.
+The display shows the direct sound and the reverb after it, left above and right
+below the middle line. The length of the tail and of its highs are the times until
+they are 60 dB lower, computed from the filters of the DSP. Drag the points on it:
+the ends of the tail (Room size) and of the highs (Damping), and the tops of the
+reverb (Wet) and of the direct sound (Dry). The bars illustrate the sound; they
+are not a measurement of the audio.
+
 Five knobs and numeric fields control Wet, Dry, Room size, Damping and Width.
 Values use 0.01 increments and exactly two decimal places (`0.20`, `0.25`, `1.00`).
 Drag vertically or use the arrow keys; Shift makes a drag finer and an arrow key

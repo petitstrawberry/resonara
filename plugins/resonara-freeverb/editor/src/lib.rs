@@ -1,6 +1,7 @@
 //! Plugin-owned ScarletUI controls and CLAP embedding adapters.
 //! The host owns the containing window, transport, state and Undo.
 //! This crate creates no event loop and never runs on the audio thread.
+use response::{DIRECT, HIGHS, Response, TAIL};
 use scarlet_ui::{ComponentElement, Element, prelude::*};
 use std::any::Any;
 
@@ -9,6 +10,7 @@ pub mod cocoa;
 #[cfg(any(target_os = "macos", target_os = "scarlet", test))]
 mod embedded;
 mod knob;
+mod response;
 #[cfg(target_os = "scarlet")]
 pub mod sws;
 #[cfg(test)]
@@ -18,8 +20,8 @@ pub const PLUGIN_ID: &str = "org.resonara.freeverb";
 pub const PARAMETER_IDS: [u32; 5] = [0, 1, 2, 3, 4];
 pub const DEFAULTS: [f64; 5] = [0.3, 1., 0.5, 0.5, 1.];
 /// The size of the editor in logical pixels.
-pub const WIDTH: u32 = 548;
-pub const HEIGHT: u32 = 476;
+pub const WIDTH: u32 = 640;
+pub const HEIGHT: u32 = 450;
 
 const PADDING: f32 = 20.;
 const INSIDE: f32 = WIDTH as f32 - 2. * PADDING;
@@ -120,23 +122,22 @@ impl FreeverbEditor {
         index: usize,
         name: &str,
         hint: &str,
-        diameter: f32,
+        color: Color,
     ) -> impl View + Clone + use<> {
         let value = self.parameters[index].clone();
         VStack::new((
             Text::new(name).font_size(12.).bold(),
-            knob::knob(name, value.clone(), self.opened[index], diameter),
+            knob::knob(name, value.clone(), self.opened[index], color, 60.).help(hint),
             NumberField::new(value)
                 .range(0.0..=1.0)
                 .step(0.01)
                 .decimals(2)
-                .frame_width(72.)
+                .frame_width(68.)
                 .accessibility_label(format!("Value of {name}")),
-            Text::new(hint).font_size(11.).tone(TextTone::Secondary),
         ))
         .alignment(Alignment::Center)
         .spacing(8.)
-        .frame_width(144.)
+        .frame_width(INSIDE / 5.)
     }
 
     fn body(&self) -> impl View + Clone + use<> {
@@ -157,47 +158,22 @@ impl FreeverbEditor {
         ))
         .alignment(Alignment::Center)
         .frame_width(INSIDE);
-        let space = section(
-            "SPACE",
-            HStack::new((
-                self.parameter(2, "Room size", "Small to spacious", 72.),
-                self.parameter(3, "Damping", "Bright to soft", 72.),
-                self.parameter(4, "Width", "Mono to stereo", 72.),
-            )),
-        );
-        let output = section(
-            "OUTPUT",
-            HStack::new((
-                self.parameter(0, "Wet", "Reverb level", 48.),
-                self.parameter(1, "Dry", "Original level", 48.),
-            )),
-        );
-        VStack::new((header, space, output))
+        let controls = HStack::new((
+            self.parameter(2, "Room size", "How long the tail lasts", TAIL),
+            self.parameter(3, "Damping", "How much sooner the highs fade", HIGHS),
+            self.parameter(4, "Width", "How much left and right differ", TAIL),
+            self.parameter(0, "Wet", "The level of the reverb", TAIL),
+            self.parameter(1, "Dry", "The level of the direct sound", DIRECT),
+        ));
+        VStack::new((header, Response::new(self.clone()), controls))
             .alignment(Alignment::TopLeading)
-            .spacing(14.)
+            .spacing(16.)
             .padding(PADDING)
             .alignment(Alignment::TopLeading)
             .frame(WIDTH as f32, HEIGHT as f32)
             .background(SystemColor::Background)
             .color_scheme(self.scheme.get())
     }
-}
-
-fn section<V: View + Clone + 'static>(title: &str, content: V) -> impl View + Clone + use<V> {
-    let title = Text::new(title)
-        .font_size(10.)
-        .bold()
-        .tone(TextTone::Secondary);
-    Surface::section(
-        VStack::new((title, content.frame_width(INSIDE - 24.)))
-            .alignment(Alignment::TopLeading)
-            .spacing(6.)
-            .padding(12.),
-    )
-    .fill(SystemColor::BackgroundSecondary)
-    .bordered(true)
-    .border_color(SystemColor::Border)
-    .corner_radius(10.)
 }
 
 impl View for FreeverbEditor {

@@ -8,6 +8,8 @@ controls are bindings to one state with the five values, normalized to 0–1. Th
 show two decimal places and edit in steps of 0.01; a finer value from the host
 stays until its control is moved. The selected preset is derived from the values.
 
+`Response` draws the reverb from the same state and has the points to drag.
+
 `Embedded` is what the adapters share: the rendering pipeline, taking over the
 values from the host, sending changes back and advancing animations on each host
 timer call.

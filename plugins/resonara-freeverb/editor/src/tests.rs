@@ -150,9 +150,8 @@ fn everything_fits_into_the_editor() {
             bottom = bottom.max(node.bounds.bottom());
         }
     }
-    // Below the last text are the insets of its panel and of the editor.
     assert!(right <= WIDTH as f32 - PADDING, "{right}");
-    assert!(bottom <= HEIGHT as f32 - PADDING - 12., "{bottom}");
+    assert!(bottom <= HEIGHT as f32 - PADDING, "{bottom}");
 }
 
 #[test]
@@ -277,4 +276,23 @@ fn write_images() {
         let path = std::path::Path::new(&directory).join(format!("{name}.ppm"));
         std::fs::write(path, image).unwrap();
     }
+}
+
+#[test]
+fn the_picture_can_be_dragged_and_escape_takes_it_back() {
+    let mut screen = Screen::new(DEFAULTS);
+    let bounds = screen.control("Response").bounds;
+    let end = |room| response::tests::tail_end(bounds, response::low_decay(room));
+    let (at, to) = (end(0.5), end(0.8));
+    let dragged = Some([0.3, 1., 0.8, 0.5, 1.]);
+    screen.press(at, 1);
+    screen.mouse(MouseEvent::Moved { x: to.x, y: to.y });
+    assert_eq!(screen.last(), dragged);
+    screen.key(KeyCode::Escape, NONE);
+    assert_eq!(screen.last(), Some(DEFAULTS));
+    screen.release(to, 1);
+    screen.press(at, 1);
+    screen.mouse(MouseEvent::Moved { x: to.x, y: to.y });
+    screen.release(to, 1);
+    assert_eq!(screen.last(), dragged);
 }
