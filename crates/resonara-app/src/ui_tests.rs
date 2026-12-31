@@ -1,5 +1,6 @@
 //! Tests that work the real window: controls are found by the name they give to
 //! assistive technology and operated with the pointer and the keyboard.
+use super::selection::Tool;
 use super::tests::{Temp, assert_project, assert_snapshot, finish_io, project, wait_for_test_font};
 use super::*;
 use crate::theme::{GAP, ROW};
@@ -13,11 +14,14 @@ struct Screen {
 }
 impl Screen {
     fn new(app: &Daw, size: Size) -> Self {
-        wait_for_test_font();
         app.sync_content_size(size);
+        Self::showing(app.clone(), size)
+    }
+    fn showing(view: impl View + Clone + 'static, size: Size) -> Self {
+        wait_for_test_font();
         let mut pipeline = scarlet_ui::RenderingPipeline::new();
         pipeline.set_root(
-            Window::new("Test", app.clone())
+            Window::new("Test", view)
                 .content_safe_area(SafeAreaEdges::NONE)
                 .size(size)
                 .create_element(),
@@ -247,7 +251,7 @@ fn the_master_and_aux_faders_edit_their_own_gain() {
     let id = s.model.borrow().selected_bus.unwrap();
     let before = undo_count(&s);
     let mut ui = Screen::new(&s, WIDE);
-    let to = on_fader(&ui.one("Master gain"), 0.5);
+    let to = on_fader(&ui.last("Master gain"), 0.5);
     ui.click_at(to);
     s.finish_mix();
     let master = s.master.get();
@@ -279,7 +283,7 @@ fn a_click_on_a_mark_of_the_scale_sets_that_gain() {
         s.finish_mix();
         let mut ui = Screen::new(&s, WIDE);
         // Track 0 is not selected, so only the mixer has its fader.
-        let fader = ui.one("Gain of Track 0");
+        let fader = ui.first("Gain of Track 0");
         let mut at = on_fader(&fader, scale::gain_fraction(db));
         at.x = fader.bounds.origin.x - 8.;
         ui.click_at(at);
@@ -331,10 +335,10 @@ fn escape_during_a_send_drag_restores_it_without_stopping_audio() {
     let controls = s.model.borrow().audio.as_ref().unwrap().controls.clone();
     let count = undo_count(&s);
     let mut ui = Screen::new(&s, WIDE);
-    let name = "Send to Bus 1 → Aux 1";
+    let name = "Level of send 1 of Track 0";
     let gain = |s: &Daw| s.model.borrow().project.tracks[0].routing.sends[0].gain;
     let old = gain(&s);
-    let knob = center(&ui.one(name));
+    let knob = center(&ui.first(name));
     let up = Point::new(knob.x, knob.y - 20.);
     ui.press(knob);
     ui.drag_to(up);
@@ -384,18 +388,17 @@ fn faders_and_knobs_line_up_across_the_channels_at_every_size() {
                     n.properties.label.starts_with("Gain of") || n.properties.label == "Master gain"
                 })
                 .collect();
-            assert_eq!(faders.len(), 4);
+            assert_eq!(faders.len(), 5);
             for fader in &faders {
-                assert_eq!(
-                    fader.bounds.size, faders[0].bounds.size,
-                    "{size:?} {fraction}"
-                );
-                assert!((fader.bounds.size.height - s.mixer_fader_height()).abs() < 0.01);
                 let bottom = fader.bounds.origin.y + fader.bounds.size.height;
                 assert!(bottom <= size.height - theme::GAP, "{size:?} {bottom}");
             }
-            for fader in &faders[2..] {
-                assert!((fader.bounds.origin.y - faders[1].bounds.origin.y).abs() < 0.01);
+            for fader in &faders[3..] {
+                assert_eq!(
+                    fader.bounds.size, faders[2].bounds.size,
+                    "{size:?} {fraction}"
+                );
+                assert!((fader.bounds.origin.y - faders[2].bounds.origin.y).abs() < 0.01);
             }
             for track in ["Track 0", "Track 1"] {
                 let knob = center(&ui.last(&format!("Pan of {track}")));
@@ -493,7 +496,7 @@ fn letters_are_text_in_a_field_and_shortcuts_elsewhere() {
     assert!(!s.model.borrow().project.tracks[0].mute);
     assert!(!s.metronome.get());
     // The field gave up the focus when it was submitted.
-    ui.key(KeyCode::Char('c'));
+    ui.key(KeyCode::Char('k'));
     assert!(s.metronome.get());
     ui.chord(KeyCode::Char('d'), command());
     assert_eq!(s.model.borrow().project.tracks.len(), 3);
@@ -615,7 +618,7 @@ fn the_ruler_follows_the_pointer_and_escape_brings_the_playhead_back() {
     let at = |fraction: f32| {
         Point::new(
             b.origin.x + b.size.width * fraction,
-            b.origin.y + b.size.height / 2.,
+            b.origin.y + b.size.height * 0.8,
         )
     };
     ui.press(at(0.5));
@@ -753,7 +756,7 @@ fn hiding_the_lower_pane_gives_its_room_to_the_arrangement() {
         let split = s.panel_fraction.get();
         let before = s.arrangement_size.get().height;
         let lower = s.workspace_height() - before - GAP;
-        assert!((theme::MIXER_MIN_HEIGHT - 3. ..=theme::MIXER_MAX_HEIGHT + 3.).contains(&lower));
+        assert!(lower >= theme::PANE_MIN - 3., "{lower}");
         s.panel_visible.set(false);
         ui.settle();
         let full = s.arrangement_size.get().height;
@@ -770,7 +773,8 @@ fn the_output_menu_makes_an_aux_and_connects_it() {
     let s = Daw::new(project());
     s.choose(0, None);
     let mut ui = Screen::new(&s, WIDE);
-    ui.click("Stereo Out");
+    let output = center(&ui.first("Output of Track 0"));
+    ui.click_at(output);
     ui.click("New bus → aux");
     let m = s.model.borrow();
     assert_eq!(m.project.buses.len(), 1);
@@ -783,21 +787,22 @@ fn the_output_menu_makes_an_aux_and_connects_it() {
 }
 
 #[test]
-fn inserts_are_added_bypassed_and_reordered_in_the_rack() {
+fn inserts_are_added_bypassed_and_reordered_in_a_strip() {
     let s = Daw::new(project());
     s.choose(0, None);
     let mut ui = Screen::new(&s, WIDE);
-    ui.click("+ Add insert");
-    ui.click("Delay");
-    if s.dialog.get() != Dialog::None {
-        ui.key(KeyCode::Escape);
+    for kind in ["Delay", "Low-pass"] {
+        let free = center(&ui.first("Add an insert to Track 0"));
+        ui.click_at(free);
+        ui.click(kind);
+        if s.dialog.get() != Dialog::None {
+            ui.key(KeyCode::Escape);
+        }
     }
-    ui.click("+ Add insert");
-    ui.click("Low-pass");
-    if s.dialog.get() != Dialog::None {
-        ui.key(KeyCode::Escape);
-    }
-    ui.click("Enable insert 1");
+    let slots = |ui: &Screen| [1, 2].map(|n| center(&ui.first(&format!("Insert {n} of Track 0"))));
+    let [first, second] = slots(&ui);
+    let power = center(&ui.first("Enable insert 1 of Track 0"));
+    ui.click_at(power);
     let bypass = |s: &Daw| -> Vec<bool> {
         s.model.borrow().project.tracks[0]
             .routing
@@ -807,25 +812,75 @@ fn inserts_are_added_bypassed_and_reordered_in_the_rack() {
             .collect()
     };
     assert_eq!(bypass(&s), [true, false]);
-    assert_eq!(ui.one("Enable insert 1").properties.selected, Some(false));
-    let rows = [
-        ui.one("Enable insert 1").bounds,
-        ui.one("Enable insert 2").bounds,
-    ];
-    assert!((rows[1].origin.y - rows[0].origin.y - 32.).abs() <= 4.);
-    let from = Point::new(rows[0].origin.x + 130., rows[0].origin.y + 11.);
-    let to = Point::new(from.x, rows[1].origin.y + 11.);
-    ui.press(from);
+    assert!((second.y - first.y - 22.).abs() < 0.1);
+    ui.press(first);
     for step in 1..=6 {
         ui.drag_to(Point::new(
-            from.x,
-            from.y + (to.y - from.y) * step as f32 / 6.,
+            first.x,
+            first.y + (second.y - first.y) * step as f32 / 6.,
         ));
     }
-    ui.release(to);
+    ui.release(second);
     assert_eq!(bypass(&s), [false, true]);
     s.undo(false);
     assert_eq!(bypass(&s), [true, false]);
+}
+
+#[test]
+fn the_inspector_shows_the_output_or_the_send_that_was_clicked() {
+    let s = Daw::new(project());
+    s.add_bus();
+    s.add_bus();
+    let ids: Vec<_> = s
+        .model
+        .borrow()
+        .project
+        .buses
+        .iter()
+        .map(|b| b.id)
+        .collect();
+    for track in [0, 1] {
+        s.set_output(
+            RoutingTarget::Track(track),
+            resonara_core::Destination::Bus(ids[0]),
+        );
+        s.add_send(RoutingTarget::Track(track), ids[1]);
+    }
+    s.choose(0, None);
+    let mut ui = Screen::new(&s, WIDE);
+    // Every channel is once in the mixer; the inspector adds its two.
+    let shown = |ui: &Screen| {
+        ["Track 0", "Track 1", "Aux 1", "Aux 2"]
+            .into_iter()
+            .filter(|name| ui.all(&format!("Gain of {name}")).len() == 2)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&ui), ["Track 0", "Aux 1"]);
+    let power = center(&ui.first("Enable send 1 of Track 0"));
+    ui.click_at(power);
+    assert!(!s.model.borrow().project.tracks[0].routing.sends[0].enabled);
+    assert!(s.dialog.get() == Dialog::None);
+    assert_eq!(shown(&ui), ["Track 0", "Aux 1"]);
+    let send = center(&ui.first("Send 1 of Track 0"));
+    ui.click_at(send);
+    assert!(s.dialog.get() == Dialog::SendActions(RoutingTarget::Track(0), 0));
+    ui.key(KeyCode::Escape);
+    assert!(s.dialog.get() == Dialog::None);
+    assert_eq!(shown(&ui), ["Track 0", "Aux 2"]);
+    let output = center(&ui.first("Output of Track 0"));
+    ui.click_at(output);
+    ui.key(KeyCode::Escape);
+    assert_eq!(shown(&ui), ["Track 0", "Aux 1"]);
+    // A send in the mixer selects its channel.
+    s.panel_fraction.set(0.3);
+    ui.settle();
+    let send = center(&ui.last("Send 1 of Track 1"));
+    ui.click_at(send);
+    ui.key(KeyCode::Escape);
+    assert_eq!(shown(&ui), ["Track 1", "Aux 2"]);
+    s.choose(0, None);
+    ui.settle();
+    assert_eq!(shown(&ui), ["Track 0", "Aux 1"]);
 }
 
 #[test]
@@ -1047,6 +1102,9 @@ fn an_insert_that_is_not_installed_is_told_when_playback_starts() {
 /// A screen with one region from 1 to 3 seconds on its first track, and the
 /// point of a time on that track.
 fn cut_fixture() -> (Daw, Screen, impl Fn(f64) -> Point) {
+    region_fixture(false)
+}
+fn region_fixture(both: bool) -> (Daw, Screen, impl Fn(f64) -> Point) {
     let mut p = project();
     let rate = u64::from(p.sample_rate);
     let clip = &mut p.tracks[0].clips[0];
@@ -1056,6 +1114,9 @@ fn cut_fixture() -> (Daw, Screen, impl Fn(f64) -> Point) {
     clip.samples = Arc::new(vec![[0.1; 2]; clip.frames]);
     clip.edit = Default::default();
     p.tracks[0].clips.truncate(1);
+    if both {
+        p.tracks[1].clips = p.tracks[0].clips.clone();
+    }
     let s = Daw::new(p);
     s.snap.set(false);
     s.view_start.set(0.);
@@ -1081,6 +1142,12 @@ fn starts(s: &Daw) -> Vec<f64> {
     starts.sort_by(f64::total_cmp);
     starts
 }
+fn shift() -> KeyModifiers {
+    KeyModifiers {
+        shift: true,
+        ..KeyModifiers::default()
+    }
+}
 fn alt() -> KeyModifiers {
     KeyModifiers {
         alt: true,
@@ -1089,12 +1156,12 @@ fn alt() -> KeyModifiers {
 }
 
 #[test]
-fn holding_alt_shows_the_cut_and_a_click_splits_there() {
+fn holding_command_shows_the_cut_and_a_click_splits_there() {
     let (s, mut ui, at) = cut_fixture();
     let playhead = s.playhead.get();
     ui.drag_to(at(2.));
     assert_eq!(s.cut.get(), None);
-    ui.send(Event::ModifiersChanged(alt()));
+    ui.send(Event::ModifiersChanged(command()));
     ui.drag_to(at(1.5));
     let (track, seconds) = s.cut.get().expect("the cut is shown");
     assert!(track == 0 && (seconds - 1.5).abs() < 0.01);
@@ -1114,15 +1181,16 @@ fn holding_alt_shows_the_cut_and_a_click_splits_there() {
 }
 
 #[test]
-fn the_split_tool_cuts_repeatedly_until_escape() {
+fn the_scissors_cut_repeatedly_until_escape() {
     let (s, mut ui, at) = cut_fixture();
-    ui.key(KeyCode::Char('2'));
+    ui.key(KeyCode::Char('t'));
+    ui.key(KeyCode::Char('i'));
     for seconds in [1.5, 2.5] {
         ui.click_at(at(seconds));
     }
     assert_eq!(starts(&s).len(), 3);
     ui.key(KeyCode::Escape);
-    assert_eq!((s.tool.get(), s.cut.get()), (0, None));
+    assert_eq!((s.tool.get(), s.cut.get()), (Tool::Pointer, None));
     ui.click_at(at(2.));
     assert_eq!(starts(&s).len(), 3);
 }
@@ -1134,7 +1202,8 @@ fn a_cut_keeps_playing_and_leaves_the_grid_when_it_misses_the_region() {
     s.play();
     let controls = s.model.borrow().audio.as_ref().unwrap().controls.clone();
     let seek = controls.seek.load(Ordering::Relaxed);
-    ui.key(KeyCode::Char('2'));
+    ui.key(KeyCode::Char('t'));
+    ui.key(KeyCode::Char('i'));
     // The nearest grid line is the start of the region.
     ui.click_at(at(1.004));
     let cut = starts(&s);
@@ -1143,97 +1212,244 @@ fn a_cut_keeps_playing_and_leaves_the_grid_when_it_misses_the_region() {
     assert!(controls.playing.load(Ordering::Relaxed));
 }
 
-/// The range as seconds and tracks.
-fn ranged(s: &Daw) -> Option<(f64, f64, usize, usize)> {
-    let rate = f64::from(s.model.borrow().project.sample_rate);
-    let tenth = |frame: u64| (frame as f64 / rate * 10.).round() / 10.;
-    s.range
-        .get()
-        .map(|r| (tenth(r.start), tenth(r.end), r.first, r.last))
-}
 fn rounded_starts(s: &Daw) -> Vec<f64> {
     starts(s)
         .iter()
         .map(|at| (at * 10.).round() / 10.)
         .collect()
 }
-
-#[test]
-fn dragging_an_empty_place_selects_time_across_tracks() {
-    let (s, mut ui, at) = cut_fixture();
-    ui.press(at(0.5));
-    let mut below = at(2.);
-    below.y += ROW;
-    ui.drag_to(below);
-    ui.release(below);
-    assert_eq!(ranged(&s), Some((0.5, 2., 0, 1)));
-    assert_eq!(undo_count(&s), 0);
-    assert!((s.playhead.get() - 0.5).abs() < 0.02);
-    ui.key(KeyCode::Escape);
-    assert_eq!(ranged(&s), None);
-    // A region moves instead, unless the range tool is chosen.
-    ui.key(KeyCode::Char('3'));
-    ui.press(at(1.5));
-    ui.drag_to(at(2.));
-    ui.release(at(2.));
-    assert_eq!(ranged(&s), Some((1.5, 2., 0, 0)));
-    assert_eq!(rounded_starts(&s), [1.]);
+fn chosen(s: &Daw) -> Vec<(usize, usize)> {
+    let mut chosen = s.model.borrow().chosen();
+    chosen.sort();
+    chosen
+}
+/// The fixture with a second region from 1 to 3 seconds, on the next track.
+fn group_fixture() -> (Daw, Screen, impl Fn(usize, f64) -> Point) {
+    let (s, ui, at) = region_fixture(true);
+    let on = move |track: usize, seconds| {
+        let p = at(seconds);
+        Point::new(p.x, p.y + track as f32 * ROW)
+    };
+    (s, ui, on)
 }
 
 #[test]
-fn a_range_is_moved_deleted_copied_and_repeated() {
-    let (s, mut ui, at) = cut_fixture();
-    let select = |ui: &mut Screen| {
-        ui.key(KeyCode::Char('3'));
-        ui.press(at(1.5));
-        ui.drag_to(at(2.));
-        ui.release(at(2.));
-        ui.key(KeyCode::Char('1'));
-    };
-    select(&mut ui);
-    ui.press(at(1.7));
-    ui.drag_to(at(3.3));
-    assert_eq!(rounded_starts(&s), [1.]);
-    ui.release(at(3.3));
-    assert_eq!(rounded_starts(&s), [1., 2., 3.1]);
-    assert_eq!(ranged(&s), Some((3.1, 3.6, 0, 0)));
-    ui.key(KeyCode::Delete);
-    assert_eq!(rounded_starts(&s), [1., 2.]);
-    s.undo(false);
-    s.undo(false);
-    assert_eq!(rounded_starts(&s), [1.]);
+fn a_rectangle_selects_the_regions_it_touches() {
+    let (s, mut ui, at) = group_fixture();
+    ui.press(at(0, 0.5));
+    ui.drag_to(at(0, 1.5));
+    assert_eq!(chosen(&s), [(0, 0)]);
+    ui.drag_to(at(1, 1.5));
+    assert_eq!(chosen(&s), [(0, 0), (1, 0)]);
+    ui.drag_to(at(1, 0.7));
+    assert_eq!(chosen(&s), []);
+    ui.drag_to(at(1, 1.5));
+    ui.release(at(1, 1.5));
+    assert_eq!(chosen(&s), [(0, 0), (1, 0)]);
+    assert!(s.marquee.get().is_none());
+    assert_eq!((undo_count(&s), s.playhead.get()), (0, 0.));
+    // A click beside the regions moves the playhead and selects nothing.
+    ui.click_at(at(0, 0.5));
+    assert_eq!(chosen(&s), []);
+    assert!((s.playhead.get() - 0.5).abs() < 0.02);
+    // Escape gives the rectangle up.
+    ui.press(at(0, 0.5));
+    ui.drag_to(at(0, 1.5));
     ui.key(KeyCode::Escape);
-    select(&mut ui);
+    ui.release(at(0, 1.5));
+    assert_eq!(chosen(&s), []);
+}
+
+#[test]
+fn shift_adds_and_removes_regions_and_a_click_chooses_one() {
+    let (s, mut ui, at) = group_fixture();
+    ui.click_at(at(0, 2.));
+    ui.send(Event::ModifiersChanged(shift()));
+    ui.click_at(at(1, 2.));
+    assert_eq!(chosen(&s), [(0, 0), (1, 0)]);
+    ui.click_at(at(1, 2.));
+    assert_eq!(chosen(&s), [(0, 0)]);
+    ui.click_at(at(1, 2.));
+    ui.send(Event::ModifiersChanged(KeyModifiers::default()));
+    ui.click_at(at(1, 2.));
+    assert_eq!(chosen(&s), [(1, 0)]);
+}
+
+#[test]
+fn a_group_is_moved_copied_repeated_and_deleted() {
+    let (s, mut ui, at) = group_fixture();
+    ui.chord(KeyCode::Char('a'), command());
+    ui.press(at(0, 2.));
+    ui.drag_to(at(0, 2.5));
+    ui.release(at(0, 2.5));
+    assert_eq!(rounded_starts(&s), [1.5]);
+    assert_eq!(chosen(&s), [(0, 0), (1, 0)]);
+    assert_eq!(undo_count(&s), 1);
+    s.undo(false);
+    // The same with Option leaves the regions where they were.
+    ui.chord(KeyCode::Char('a'), command());
+    ui.press(at(0, 2.));
+    ui.send(Event::ModifiersChanged(alt()));
+    ui.drag_to(at(0, 2.5));
+    ui.release(at(0, 2.5));
+    ui.send(Event::ModifiersChanged(KeyModifiers::default()));
+    assert_eq!(rounded_starts(&s), [1., 1.5]);
+    assert_eq!(s.model.borrow().project.tracks[1].clips.len(), 2);
+    s.undo(false);
+    ui.chord(KeyCode::Char('a'), command());
+    ui.chord(KeyCode::Char('r'), command());
+    assert_eq!(rounded_starts(&s), [1., 3.]);
+    assert_eq!(chosen(&s).len(), 2);
+    ui.key(KeyCode::Delete);
+    assert_eq!(rounded_starts(&s), [1.]);
+    assert_eq!(s.model.borrow().project.tracks[1].clips.len(), 1);
+    ui.chord(KeyCode::Char('a'), command());
     ui.chord(KeyCode::Char('c'), command());
-    ui.chord(KeyCode::Char('d'), command());
-    assert_eq!(rounded_starts(&s), [1., 2., 2.5]);
-    assert_eq!(ranged(&s), Some((2., 2.5, 0, 0)));
+    s.choose(0, None);
     s.seek(3.5);
     ui.chord(KeyCode::Char('v'), command());
-    assert_eq!(rounded_starts(&s), [1., 2., 2.5, 3.5]);
+    assert_eq!(rounded_starts(&s), [1., 3.5]);
+    assert_eq!(s.model.borrow().project.tracks[1].clips.len(), 2);
 }
 
 #[test]
-fn a_click_inside_the_range_chooses_the_region_and_escape_ends_a_drag() {
+fn a_region_goes_to_another_track_and_escape_brings_it_back() {
     let (s, mut ui, at) = cut_fixture();
-    s.select_everything();
-    ui.settle();
-    let all = ranged(&s);
+    let before = Daw::snapshot(&s.model.borrow());
+    let count = |s: &Daw, track: usize| s.model.borrow().project.tracks[track].clips.len();
+    let (first, second) = (count(&s, 0), count(&s, 1));
+    let mut below = at(2.);
+    below.y += ROW;
     ui.press(at(2.));
-    ui.drag_to(at(3.));
-    assert_ne!(ranged(&s), all);
+    ui.drag_to(below);
+    assert_eq!((count(&s, 0), count(&s, 1)), (first - 1, second + 1));
     ui.key(KeyCode::Escape);
-    ui.release(at(3.));
-    assert_eq!((ranged(&s), undo_count(&s)), (all, 0));
-    ui.click_at(at(2.));
-    assert_eq!(ranged(&s), None);
-    assert_eq!(s.model.borrow().clip, Some(0));
+    ui.release(below);
+    assert_project(&s.model.borrow().project, &before.project);
+    ui.press(at(2.));
+    ui.drag_to(below);
+    ui.release(below);
+    assert_eq!((count(&s, 0), count(&s, 1)), (first - 1, second + 1));
+    assert_eq!((s.model.borrow().selected, undo_count(&s)), (1, 1));
 }
 
 #[test]
-fn the_loop_is_drawn_switched_and_played() {
+fn the_tools_are_chosen_with_letters_and_menus() {
+    let (s, mut ui, at) = cut_fixture();
+    ui.key(KeyCode::Char('t'));
+    assert_eq!(s.tool_menu.get(), Some(false));
+    ui.key(KeyCode::Char('e'));
+    assert_eq!((s.tool.get(), s.tool_menu.get()), (Tool::Eraser, None));
+    ui.click_at(at(2.));
+    assert!(starts(&s).is_empty());
+    s.undo(false);
+    ui.settle();
+    // A notice has Escape while it is shown.
+    s.toasts.set(vec![]);
+    ui.settle();
+    ui.key(KeyCode::Escape);
+    assert_eq!(s.tool.get(), Tool::Pointer);
+    ui.click("Command-click tool");
+    assert_eq!(s.tool_menu.get(), Some(true));
+    ui.click("Eraser");
+    assert_eq!(s.command_tool.get(), Tool::Eraser);
+    ui.send(Event::ModifiersChanged(command()));
+    ui.click_at(at(2.));
+    assert!(starts(&s).is_empty());
+}
+
+#[test]
+fn a_higher_mixer_shows_more_of_its_controls_at_the_same_size() {
+    let s = Daw::new(project());
+    let mut ui = Screen::new(&s, WIDE);
+    let mut seen = vec![];
+    for (fraction, shown) in [(0.05, true), (0.95, false)] {
+        s.panel_fraction.set(fraction);
+        ui.settle();
+        let edge = WIDE.height - s.pane_height();
+        let bounds = [
+            "Gain of Track 1",
+            "Add an insert to Track 1",
+            "Output of Track 1",
+        ]
+        .map(|label| ui.last(label).bounds);
+        assert_eq!(bounds[1].origin.y > edge, shown, "{bounds:?} {edge}");
+        seen.push(bounds);
+    }
+    for (one, other) in seen[0].iter().zip(&seen[1]) {
+        assert_eq!(one.size, other.size);
+        assert!((one.origin.y - other.origin.y).abs() < 0.01);
+    }
+    assert_eq!(seen[0][0].size.height, theme::FADER_HEIGHT);
+    // A hidden control does not take clicks above the pane.
+    let hidden = seen[1][1];
+    ui.click_at(Point::new(hidden.origin.x + 10., hidden.origin.y + 5.));
+    assert!(s.dialog.get() == Dialog::None);
+    // It can be scrolled to.
+    let output = seen[1][2];
+    ui.send(Event::Mouse(MouseEvent::Wheel {
+        delta_x: 0.,
+        delta_y: 1000.,
+        x: output.origin.x + 5.,
+        y: WIDE.height - s.pane_height() + 60.,
+        phase: scarlet_ui::event::WheelPhase::Moved,
+        source: scarlet_ui::event::ScrollSource::Trackpad,
+    }));
+    ui.settle();
+    let insert = ui.last("Add an insert to Track 1").bounds;
+    assert!(insert.origin.y > WIDE.height - s.pane_height());
+    // A larger window gives its room to the arrangement.
+    let height = s.pane_height();
+    s.sync_content_size(Size::new(WIDE.width, WIDE.height + 200.));
+    ui.settle();
+    assert!((s.pane_height() - height).abs() < 2.);
+}
+
+#[test]
+fn the_window_of_the_mixer_has_every_channel_and_its_own_menus() {
+    let s = Daw::new(project());
+    let size = super::mixer::WINDOW;
+    let mut ui = Screen::showing(
+        super::mixer::MixerWindow(s.at(super::mixer::Place::Window)),
+        size,
+    );
+    ui.settle();
+    for label in ["Gain of Track 0", "Gain of Track 1", "Master gain"] {
+        let fader = ui.one(label).bounds;
+        assert_eq!(fader.size.height, theme::FADER_HEIGHT);
+        assert!(fader.origin.y + fader.size.height < size.height);
+    }
+    ui.click("Add an insert to Track 1");
+    ui.click("Delay");
+    assert_eq!(s.model.borrow().project.tracks[1].routing.inserts.len(), 1);
+    ui.key(KeyCode::Escape);
+    ui.click("Mute Track 1");
+    assert!(s.model.borrow().project.tracks[1].mute);
+}
+
+#[test]
+fn the_lower_pane_keeps_its_height_between_its_tabs() {
+    let s = Daw::new(project());
+    s.choose(0, Some(0));
+    let mut ui = Screen::new(&s, WIDE);
+    for fraction in [0., 0.4, 1.] {
+        s.panel_fraction.set(fraction);
+        ui.settle();
+        let mixer = s.arrangement_size.get();
+        ui.key(KeyCode::Char('e'));
+        ui.settle();
+        assert_eq!(s.panel_mode(), lower_panel::PanelTab::Editor);
+        assert_eq!(s.arrangement_size.get(), mixer);
+        ui.key(KeyCode::Char('x'));
+        ui.settle();
+        assert_eq!(s.panel_mode(), lower_panel::PanelTab::Mixer);
+    }
+}
+
+#[test]
+fn the_cycle_is_drawn_switched_and_played() {
     let (s, mut ui, _) = cut_fixture();
-    let strip = ui.one("Loop range").bounds;
+    let strip = ui.one("Ruler").bounds;
     let at = |seconds: f64| {
         Point::new(
             strip.origin.x + (seconds / 4.) as f32 * strip.size.width,
@@ -1262,7 +1478,7 @@ fn the_loop_is_drawn_switched_and_played() {
     assert_eq!(shown(&s), Some((2., 2.5, true)));
     ui.click_at(at(2.2));
     assert_eq!(shown(&s), Some((2., 2.5, false)));
-    ui.key(KeyCode::Char('l'));
+    ui.key(KeyCode::Char('c'));
     assert_eq!(shown(&s), Some((2., 2.5, true)));
     assert_eq!(undo_count(&s), 5);
     s.seek(2.4);

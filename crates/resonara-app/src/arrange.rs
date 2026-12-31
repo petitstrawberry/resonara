@@ -1,9 +1,9 @@
 //! The arrangement: its tools, the ruler and a row for each track, with the
 //! header of the track beside its regions.
 use super::commands::TrackDrag;
-use super::selection::range_shade;
+use super::selection::{cycle_bar, marquee_shade};
 use super::*;
-use crate::theme::{self, HEADER, LOOP, RULER};
+use crate::theme::{self, CYCLE, HEADER, RULER};
 use crate::timeline::TickKind;
 use crate::widgets::lit;
 
@@ -90,12 +90,9 @@ impl Daw {
         let span = self.view_span.get();
         AnyView::new(
             row! {
-                Picker::new(self.tool.clone())
-                    .option(0usize, "Pointer")
-                    .option(1usize, "Split")
-                    .option(2usize, "Range")
-                    .style(PickerStyle::Segmented)
-                    .help("Pointer selects, moves and trims · 1. Split cuts a region where it is clicked · 2, or hold Option/Alt. Range selects time on some tracks · 3, or drag from an empty place. Esc goes back to Pointer"),
+                self.tool_button(false),
+                self.tool_button(true),
+                self.tool(Icon::Cut, "Split at the playhead · Cmd+T", |s| s.split()),
                 lit::switch_text(&self.snap_caption(), self.snap.get(), move || {
                     snap.snap.set(!snap.snap.get())
                 })
@@ -158,7 +155,13 @@ impl Daw {
             }
         })
         .accessibility_hidden(true);
-        let mut layers: Vec<Box<dyn View>> = vec![Box::new(marks.frame(width, RULER))];
+        let mut layers: Vec<Box<dyn View>> = vec![
+            Box::new(
+                cycle_bar(self.cycle.clone(), start, span, m.project.sample_rate)
+                    .frame(width, RULER),
+            ),
+            Box::new(marks.frame(width, RULER)),
+        ];
         let step = grid.label_step;
         let first = (start / step).floor() as i64;
         for i in first..=first + 12 {
@@ -193,24 +196,34 @@ impl Daw {
                 .clip()
                 .on_drag_gesture(
                     DragGesture::new().minimum_distance(0.),
-                    move |drag| match drag.phase {
-                        GesturePhase::Started => {
-                            s.region_editor.ruler_bounds.set(None);
-                            s.ruler_press(drag.location.x, start, span, drag.size.width);
-                        }
-                        GesturePhase::Moved => {
-                            s.ruler_move(drag.location.x);
-                        }
-                        GesturePhase::Ended => {
-                            s.ruler_release(drag.location.x);
-                        }
-                        _ => {
-                            s.cancel_ruler_drag();
+                    move |drag| {
+                        let cycling = s.cycle_drag.get().is_some();
+                        match drag.phase {
+                            GesturePhase::Started if drag.start.y < CYCLE => {
+                                s.cycle_press(drag.start.x);
+                                s.cycle_move(drag.location.x);
+                            }
+                            GesturePhase::Started => {
+                                s.region_editor.ruler_bounds.set(None);
+                                s.ruler_press(drag.location.x, start, span, drag.size.width);
+                            }
+                            GesturePhase::Moved if cycling => s.cycle_move(drag.location.x),
+                            GesturePhase::Moved => {
+                                s.ruler_move(drag.location.x);
+                            }
+                            GesturePhase::Ended if cycling => s.cycle_release(),
+                            GesturePhase::Ended => {
+                                s.ruler_release(drag.location.x);
+                            }
+                            _ => {
+                                s.cancel_cycle_drag();
+                                s.cancel_ruler_drag();
+                            }
                         }
                     },
                 )
                 .accessibility_label("Ruler")
-                .help("Click or drag to move the playhead"),
+                .help("Above: drag to set the cycle, click it to switch it · C. Below: move the playhead"),
         )
     }
 
@@ -352,7 +365,7 @@ impl Daw {
         let m = self.model.borrow();
         let t = &m.project.tracks[index];
         let c = &m.channels[index];
-        let selected = index == m.selected;
+        let group = m.chosen();
         let start = self.view_start.get();
         let span = self.view_span.get();
         let mut layers: Vec<Box<dyn View>> = vec![
@@ -374,7 +387,7 @@ impl Daw {
             };
             let visible = (projection.right - projection.left - 12.).max(0.);
             if visible > 40. {
-                let chosen = selected && m.clip == Some(ci);
+                let chosen = group.contains(&(index, ci));
                 let name = Text::new(t.name.clone()).font_size(11.);
                 let name = if chosen { name.bold() } else { name };
                 layers.push(Box::new(
@@ -398,24 +411,19 @@ impl Daw {
             }
         }
         layers.push(Box::new(
-            range_shade(
-                self.range.clone(),
-                index,
-                start,
-                span,
-                m.project.sample_rate,
-            )
-            .frame(width, self.row.get()),
+            marquee_shade(self.marquee.clone(), index, start, span).frame(width, self.row.get()),
         ));
         layers.push(Box::new(
             cut_line(self.cut.clone(), index, start, span).frame(width, self.row.get()),
         ));
         let hover = self.clone();
         let zoom = self.clone();
+        let menu = self.clone();
         layers.push(Box::new(PointerWatch::hover(
             Size::new(width, self.row.get()),
-            move |at, modifiers| hover.preview_cut(at.map(|at| (index, at.x)), modifiers.alt),
+            move |at, modifiers| hover.hover_lane(at.map(|at| (index, at.x)), modifiers),
             move |at, up, modifiers| zoom.wheel_zoom(at.x, up, modifiers),
+            move |at| menu.menu_press(index, at.x),
         )));
         let s = self.clone();
         AnyView::new(
@@ -426,38 +434,26 @@ impl Daw {
                 .on_drag_gesture(
                     DragGesture::new().minimum_distance(0.),
                     move |drag| match drag.phase {
-                        GesturePhase::Started if s.tool.get() == 1 || drag.modifiers.alt => {
-                            s.cut_press(index, drag.start.x);
-                            s.preview_cut(Some((index, drag.start.x)), drag.modifiers.alt);
-                        }
                         GesturePhase::Started => {
-                            s.range_press(
-                                index,
-                                drag.start,
-                                drag.click_count as u32,
-                                drag.modifiers.shift,
-                            );
-                            if drag.location != drag.start && !s.range_move(drag.location) {
-                                s.clip_drag(drag.location.x);
+                            let clicks = drag.click_count as u32;
+                            s.lane_press(index, drag.start, clicks, drag.modifiers);
+                            if drag.location != drag.start {
+                                s.lane_move(drag.location, drag.modifiers);
                             }
                         }
                         GesturePhase::Moved => {
-                            if !s.range_move(drag.location) {
-                                s.clip_drag(drag.location.x);
-                            }
+                            s.lane_move(drag.location, drag.modifiers);
                         }
                         GesturePhase::Ended => {
-                            if !s.range_release() {
-                                s.clip_release();
-                            }
+                            s.lane_release();
                         }
                         _ => {
-                            s.cancel_range_drag();
+                            s.cancel_marquee();
                             s.cancel_drag();
                         }
                     },
                 )
-                .context_menu(self.range_menu())
+                .context_menu(self.region_menu())
                 .accessibility_label(format!("Regions of {}", t.name)),
         )
     }
@@ -533,7 +529,7 @@ impl Daw {
         let size = self.arrangement_size.get();
         let width = self.timeline_width();
         let count = self.model.borrow().project.tracks.len();
-        let rows_height = (size.height - TOOLS - RULER - LOOP - 1.).max(100.);
+        let rows_height = (size.height - TOOLS - RULER - 1.).max(100.);
         let content = if count == 0 {
             self.empty_arrangement(size.width, rows_height)
         } else {
@@ -551,7 +547,6 @@ impl Daw {
                 self.arrange_tools(),
                 Rectangle::new().fill(SystemColor::Divider).frame_height(1.),
                 self.ruler_row(width),
-                self.loop_row(width),
                 content
             }
             .spacing(0.)
@@ -586,9 +581,13 @@ impl Daw {
                             resize.arrangement_size.set(size);
                             if resize.panel_visible.get() {
                                 let full = (resize.workspace_height() - theme::GAP).max(1.);
-                                resize
-                                    .panel_fraction
-                                    .set((size.height / full).clamp(0.1, 0.9));
+                                let share = size.height / full;
+                                let resized = resize.panel_basis.replace(full) != full;
+                                // Only a moved divider is kept; until then the pane
+                                // has its first height in every window.
+                                if !resized && (share - resize.pane_split()).abs() * full > 3. {
+                                    resize.panel_fraction.set(share.clamp(0.1, 0.9));
+                                }
                             }
                             resize.refresh(true);
                         }

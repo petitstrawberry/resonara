@@ -136,18 +136,18 @@ pub fn lit_text(
     lit(Button::new(text).font_size(11.).on_click(action), on, color).accessibility_selected(on)
 }
 
-/// The switch of an insert or a send, 26 by 22: a small icon and its room fill
+/// The switch of an insert or a send, 18 by 18: a small icon and its room fill
 /// that exactly, which keeps the icon in the middle.
 pub fn power(on: bool, action: impl Fn() + 'static) -> impl View + Clone {
     Button::icon_only(Icon::Power)
-        .icon_size(IconSize::Small)
+        .icon_size(IconSize::Pixels(12))
         .on_click(action)
         .button_style(Lit {
             on,
             color: None,
-            sides: 5.,
+            sides: 3.,
         })
-        .frame(26., 22.)
+        .frame(18., 18.)
         .accessibility_selected(on)
 }
 

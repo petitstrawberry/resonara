@@ -307,6 +307,9 @@ fn ready_result_waits_for_drag_mixer_gesture_modal_and_file_operation_to_finish(
                         before: Daw::snapshot(&m),
                         mode: DragMode::Move,
                         moved: false,
+                        group: vec![(0, 0)],
+                        held: 0,
+                        copied: false,
                     })
                 }
                 "mixer" => m.mixer_before = Some(Daw::snapshot(&m)),

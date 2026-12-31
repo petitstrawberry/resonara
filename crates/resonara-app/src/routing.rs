@@ -75,6 +75,7 @@ impl Daw {
         }
         self.finish_mix();
         self.routing_menu.set(None);
+        self.followed_send.set(None);
         let mut m = self.model.borrow_mut();
         if m.project.bus(id).is_some() {
             m.selected_bus = Some(id);
@@ -346,6 +347,7 @@ impl Daw {
         if self.busy() {
             return;
         }
+        self.open_menu_here();
         self.routing_menu
             .set(if self.routing_menu.get() == Some(menu) {
                 None

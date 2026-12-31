@@ -14,18 +14,21 @@ pub const ROW_MAX: f32 = 320.;
 pub const HEADER: f32 = 216.;
 /// Height of the ruler above the timeline.
 pub const RULER: f32 = 30.;
-/// Height of the strip with the loop below the ruler.
-pub const LOOP: f32 = 14.;
+/// Height of the upper part of the ruler, which is for the cycle.
+pub const CYCLE: f32 = 14.;
 /// Width of one channel strip in the mixer.
-pub const STRIP: f32 = 96.;
+pub const STRIP: f32 = 100.;
 /// Height of the parts of a channel strip that are not its fader.
 pub const STRIP_OVERHEAD: f32 = 150.;
-pub const FADER_MIN_HEIGHT: f32 = 150.;
-pub const FADER_MAX_HEIGHT: f32 = 240.;
+/// Length of every gain fader.
+pub const FADER_HEIGHT: f32 = 180.;
 /// Height of the tab bar above the mixer and the editor.
 pub const PANE_BAR: f32 = 36.;
-pub const MIXER_MIN_HEIGHT: f32 = PANE_BAR + STRIP_OVERHEAD + FADER_MIN_HEIGHT;
-pub const MIXER_MAX_HEIGHT: f32 = PANE_BAR + STRIP_OVERHEAD + FADER_MAX_HEIGHT;
+/// Height of the lower pane, whatever it shows: at least, and to begin with.
+pub const PANE_MIN: f32 = 220.;
+pub const PANE_START: f32 = 430.;
+/// What the arrangement keeps above the lower pane.
+pub const ARRANGE_MIN: f32 = 130.;
 /// Gap around the floating panels of the window.
 pub const GAP: f32 = 8.;
 /// Radius of a floating panel, the role of a surface that holds a pane.

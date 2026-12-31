@@ -1,11 +1,13 @@
-//! The inspector: the name and signal path of the selected channel above its
-//! fader, over the full height of the work area.
+//! The inspector: the details of the selected channel and its region above the
+//! strips of the channel and of the one that it goes to.
 use super::*;
 use crate::theme;
 use resonara_core::Destination;
 
-/// Height of the controls below the fader of the inspector, and above it.
-const CONTROL_OVERHEAD: f32 = 118.;
+/// Height of the title, and the least room for the details and for the strips.
+pub(super) const TITLE: f32 = 36.;
+const DETAILS_MIN: f32 = 96.;
+const STRIPS_MIN: f32 = 220.;
 
 impl Daw {
     fn rename_selected(&self, target: RoutingTarget, name: &str) {
@@ -136,27 +138,8 @@ impl Daw {
             .selected_bus
             .map_or(RoutingTarget::Track(m.selected), RoutingTarget::Bus);
         let selected = match target {
-            RoutingTarget::Track(i) => m.project.tracks.get(i).map(|t| {
-                (
-                    t.name.clone(),
-                    t.gain,
-                    t.pan,
-                    t.mute,
-                    Some(t.solo),
-                    &m.channels[i],
-                )
-            }),
-            RoutingTarget::Bus(id) => m.project.buses.iter().position(|b| b.id == id).map(|i| {
-                let b = &m.project.buses[i];
-                (
-                    b.name.clone(),
-                    b.gain,
-                    b.pan,
-                    b.mute,
-                    None,
-                    &m.bus_channels[i],
-                )
-            }),
+            RoutingTarget::Track(i) => m.project.tracks.get(i).map(|t| t.name.clone()),
+            RoutingTarget::Bus(id) => m.project.bus(id).map(|b| b.name.clone()),
         };
         let height = self.workspace_height();
         let title = row! {
@@ -165,14 +148,13 @@ impl Daw {
             self.tool(Icon::X, "Hide the inspector · I", |s| s.inspector.set(false))
         }
         .padding_insets(EdgeInsets::new(14., 0., 8., 0.))
-        .frame_height(36.);
+        .frame_height(TITLE);
         let resize = self.clone();
-        let panel = if let Some((name, gain, pan, mute, solo, channel)) = selected {
+        let panel = if let Some(name) = selected {
             let rename = self.clone();
-            let current = name.clone();
             let field = TextField::new(self.track_name.clone())
                 .font_size(13.)
-                .on_submit(move || rename.rename_selected(target, &current))
+                .on_submit(move || rename.rename_selected(target, &name))
                 .blur_on_submit(true)
                 .frame_width(f32::INFINITY)
                 .accessibility_label("Name of the channel");
@@ -195,26 +177,44 @@ impl Daw {
                 RoutingTarget::Track(i) => self.region_details(&m, i),
                 RoutingTarget::Bus(id) => Self::aux_inputs(&m, id),
             });
-            rows.push(Box::new(self.routing_rack(&m.project, target)));
-            let fader_height = self.mixer_fader_height();
-            let controls =
-                self.channel_controls(target, &name, channel, gain, pan, mute, solo, fader_height);
-            let scroll_height = (height - 36. - fader_height - CONTROL_OVERHEAD).max(0.);
+            let available = (height - TITLE - theme::GAP).max(1.);
+            let last = (available - STRIPS_MIN).max(0.);
+            let details = match self.inspector_split.get() {
+                share if share > 0. => available * share,
+                _ => available - self.inspector_strips_height(target),
+            }
+            .clamp(DETAILS_MIN.min(last), last);
+            let split = self.inspector_split.clone();
             AnyView::new(
                 vstack! {
                     title,
-                    ScrollView::new(
-                        VStack::new(rows)
-                            .spacing(8.)
-                            .alignment(Alignment::Leading)
-                            .padding_insets(EdgeInsets::new(14., 0., 14., 12.)),
+                    SplitView::new(
+                        AnyView::new(
+                            ScrollView::new(
+                                VStack::new(rows)
+                                    .spacing(8.)
+                                    .alignment(Alignment::Leading)
+                                    .padding_insets(EdgeInsets::new(14., 0., 14., 12.)),
+                            )
+                            .vertical()
+                            .on_geometry_change(
+                                |g| g.size().height,
+                                move |now| {
+                                    if (now - details).abs() > 0.5 {
+                                        split.set(now / available);
+                                    }
+                                },
+                            ),
+                        ),
+                        self.inspector_strips(target, available - details),
                     )
-                    .vertical()
-                    .frame_height(scroll_height),
-                    Rectangle::new().fill(SystemColor::Divider).frame_height(1.),
-                    row! { Spacer::new(), controls, Spacer::new() }
-                        .padding_insets(EdgeInsets::new(0., 8., 0., 8.))
-                        .frame_height(fader_height + CONTROL_OVERHEAD - 1.)
+                    .axis(SplitAxis::Vertical)
+                    .fraction(details / available)
+                    .min_first(DETAILS_MIN)
+                    .min_second(STRIPS_MIN)
+                    .divider_thickness(theme::GAP)
+                    .divider_colors(SystemColor::Divider.with_opacity(0.5), SystemColor::Divider)
+                    .frame_height(height - TITLE)
                 }
                 .spacing(0.)
                 .frame_height(height),

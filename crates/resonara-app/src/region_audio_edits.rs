@@ -28,7 +28,7 @@ impl Daw {
         }
         *self.region_editor.clipboard.borrow_mut() = Some(AudioClipboard { audio: clip, rate });
         // Pasting takes the latest copy.
-        *self.range_copy.borrow_mut() = None;
+        *self.region_copy.borrow_mut() = None;
         self.status.set(format!("Copied {} samples", range.len()));
         self.changed();
     }

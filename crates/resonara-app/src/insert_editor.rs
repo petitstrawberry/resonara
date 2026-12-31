@@ -24,16 +24,8 @@ impl Daw {
         self.routing_menu.set(None);
         self.menu_choice.set(0);
         self.dialog_error.set(String::new());
+        self.open_menu_here();
         self.dialog.set(Dialog::InsertPicker(target));
-    }
-    pub(super) fn open_insert_actions(&self, target: RoutingTarget, slot: usize) {
-        if self.busy() {
-            return;
-        }
-        self.clear_control_focus();
-        self.routing_menu.set(None);
-        self.menu_choice.set(0);
-        self.dialog.set(Dialog::InsertActions(target, slot));
     }
     pub(super) fn open_insert_editor(&self, target: RoutingTarget, slot: usize) {
         if self.busy() {
@@ -132,7 +124,6 @@ impl Daw {
     pub(super) fn handle_insert_popup_key(&self, key: KeyCode) -> bool {
         let count = match self.dialog.get() {
             Dialog::InsertPicker(_) => 7,
-            Dialog::InsertActions(..) => 7,
             Dialog::ClapPicker(_) => self.plugin_catalog.borrow().effects.len() + 2,
             _ => return false,
         };
@@ -144,9 +135,6 @@ impl Daw {
             KeyCode::Enter => match self.dialog.get() {
                 Dialog::InsertPicker(target) => {
                     self.select_insert_kind(target, self.menu_choice.get())
-                }
-                Dialog::InsertActions(target, slot) => {
-                    self.insert_action(target, slot, self.menu_choice.get())
                 }
                 Dialog::ClapPicker(target) => self.select_clap(target, self.menu_choice.get()),
                 _ => {}

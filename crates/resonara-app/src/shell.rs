@@ -125,13 +125,13 @@ impl Daw {
                 self.tool_text("■", "Stop playback", |s| s.stop_audio(true)),
                 self.switch(
                     Icon::Repeat,
-                    "Loop · L · repeats the selected range",
+                    "Cycle · C",
                     self.model.borrow().project.cycle.is_some_and(|cycle| cycle.enabled),
-                    |s| s.toggle_loop(),
+                    |s| s.toggle_cycle(),
                 ),
                 self.switch(
                     Icon::Music,
-                    "Metronome · C · accented bar starts",
+                    "Metronome · K · accented bar starts",
                     self.metronome.get(),
                     |s| s.toggle_metronome(),
                 )
@@ -271,7 +271,7 @@ impl Daw {
                     Menu::new(vec![
                         item(commands::Command::Open, "Open project…", "⌘O"),
                         item(commands::Command::SaveAs, "Save as…", "⇧⌘S"),
-                        item(commands::Command::Export, "Export mixdown…", "⌘E"),
+                        item(commands::Command::Export, "Export mixdown…", "⌘B"),
                         MenuItemContent::separator(),
                         item(commands::Command::Help, "Keyboard and editing", ""),
                         MenuItemContent::separator(),
@@ -369,7 +369,6 @@ impl Daw {
         let size = self.size.get();
         let width = (size.width - 2. * GAP).max(1.);
         let height = self.workspace_height();
-        let mixer = self.panel_mode() == lower_panel::PanelTab::Mixer;
         let right = if self.panel_visible.get() {
             AnyView::new(
                 SplitView::new(
@@ -377,13 +376,9 @@ impl Daw {
                     AnyView::new(theme::panel(self.lower_panel())),
                 )
                 .axis(SplitAxis::Vertical)
-                .fraction(self.panel_fraction.get())
-                .min_first(if mixer {
-                    (height - GAP - theme::MIXER_MAX_HEIGHT).max(230.)
-                } else {
-                    160.
-                })
-                .min_second(if mixer { theme::MIXER_MIN_HEIGHT } else { 260. })
+                .fraction(self.pane_split())
+                .min_first(theme::ARRANGE_MIN)
+                .min_second(theme::PANE_MIN)
                 .divider_thickness(GAP)
                 .divider_colors(Color::CLEAR, SystemColor::Divider)
                 .frame_height(height),

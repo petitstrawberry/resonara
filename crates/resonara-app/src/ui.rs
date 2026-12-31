@@ -32,6 +32,8 @@ type Hover = Rc<dyn Fn(Option<Point>, KeyModifiers)>;
 /// Called with the place of the pointer, how far the wheel went up or down, and
 /// the modifier keys. Returns whether that was meant for this view.
 type Scale = Rc<dyn Fn(Point, f32, KeyModifiers) -> bool>;
+/// Called with the place of a right click, before its menu opens.
+type Right = Rc<dyn Fn(Point)>;
 
 /// Parts of the window that a gesture can zoom.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,6 +51,7 @@ pub struct PointerWatch {
     wheel: Option<Rc<dyn Fn(f32)>>,
     hover: Option<Hover>,
     scale: Option<Scale>,
+    right: Option<Right>,
     place: Option<(Area, Pointer)>,
 }
 impl PointerWatch {
@@ -59,6 +62,7 @@ impl PointerWatch {
             wheel: Some(Rc::new(wheel)),
             hover: None,
             scale: None,
+            right: None,
             place: None,
         }
     }
@@ -74,6 +78,7 @@ impl PointerWatch {
             wheel: None,
             hover: None,
             scale: None,
+            right: None,
             place: Some((area, pointer)),
         }
     }
@@ -83,6 +88,7 @@ impl PointerWatch {
         size: Size,
         hover: impl Fn(Option<Point>, KeyModifiers) + 'static,
         scale: impl Fn(Point, f32, KeyModifiers) -> bool + 'static,
+        right: impl Fn(Point) + 'static,
     ) -> Self {
         Self {
             inner: AnyView::new(
@@ -93,6 +99,7 @@ impl PointerWatch {
             wheel: None,
             hover: Some(Rc::new(hover)),
             scale: Some(Rc::new(scale)),
+            right: Some(Rc::new(right)),
             place: None,
         }
     }
@@ -104,6 +111,7 @@ impl View for PointerWatch {
             wheel: self.wheel.clone(),
             hover: self.hover.clone(),
             scale: self.scale.clone(),
+            right: self.right.clone(),
             place: self.place.clone(),
             modifiers: KeyModifiers::default(),
         })
@@ -120,6 +128,7 @@ struct PointerWatchElement {
     wheel: Option<Rc<dyn Fn(f32)>>,
     hover: Option<Hover>,
     scale: Option<Scale>,
+    right: Option<Right>,
     place: Option<(Area, Pointer)>,
     modifiers: KeyModifiers,
 }
@@ -141,6 +150,18 @@ impl PointerWatchElement {
                 }
                 _ => {}
             }
+        }
+        if let (
+            Some(right),
+            Event::Mouse(MouseEvent::ButtonPressed {
+                button: scarlet_ui::event::MouseButton::Right,
+                x,
+                y,
+                ..
+            }),
+        ) = (&self.right, event)
+        {
+            right(Point::new(*x, *y));
         }
         if let (Some(scale), Event::Mouse(MouseEvent::Wheel { delta_y, x, y, .. })) =
             (&self.scale, event)
@@ -206,6 +227,7 @@ impl Element for PointerWatchElement {
         self.wheel = view.wheel.clone();
         self.hover = view.hover.clone();
         self.scale = view.scale.clone();
+        self.right = view.right.clone();
         self.place = view.place.clone();
         self.inner.update(&view.inner)
     }

@@ -362,7 +362,7 @@ pub fn tick_step(span: f64) -> f64 {
 pub fn base(
     track: &Track,
     index: usize,
-    selected: Option<usize>,
+    selected: &[usize],
     width: f32,
     height: f32,
     offset: f64,
@@ -385,7 +385,7 @@ pub fn base(
 pub(crate) fn vertices(
     track: &Track,
     index: usize,
-    selected: Option<usize>,
+    selected: &[usize],
     width: f32,
     height: f32,
     offset: f64,
@@ -414,7 +414,7 @@ pub(crate) fn vertices(
         };
         let a = projection.left;
         let b = projection.right;
-        let active = selected == Some(ci);
+        let active = selected.contains(&ci);
         let tint = colors.track(index, mute);
         let bg = mix(colors.background, tint, 0.16);
         let clip_bottom = h - 7.;

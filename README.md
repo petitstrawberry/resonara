@@ -61,7 +61,7 @@ macOSでは `result/Applications/Resonara.app`、Linuxでは `result/bin/resonar
 - Open/終了時には未保存変更を確認。インポート・読込・保存・書出しはワーカースレッドで処理し、処理中の競合する編集を防止。Import・Save・Export中も再生は継続します。Openで別プロジェクトへ置き換えるときは停止します。
 - Save projectは音声データを含むJSON形式。元音声ファイルを移動してもOpenできる。JSONの読み書きは256KiBのバッファを使用し、保存はflush・同期後に一時ファイルを置換する。Export WAVは48kHz（読込プロジェクトのレート）、ステレオ32bit floatで全体を書き出す。Mute/Solo/Masterを反映し、±1にクリップ。
 
-Ctrl/Cmd＋IでImport、OでOpen、SでSave、EでExport、DでDuplicate、ZでUndo、Shift＋ZでRedo。テキスト入力中は編集ショートカットが誤発火しないように分離しています。その他の操作はヘッダー右の「⋯」→Keyboard and editingから確認できます。
+Ctrl/Cmd＋IでImport、OでOpen、SでSave、BでExport、DでトラックのDuplicate、Rでリージョンのリピート、Tで再生ヘッド位置のSplit、ZでUndo、Shift＋ZでRedo。空いた場所のドラッグでリージョンを囲んで選択し、Shift＋クリックで追加、Option/Alt＋ドラッグでコピーします。Ctrl/Cmdを押している間はポインターが2つ目のツール（初期値はハサミ）になります。ルーラーの上側はドラッグでサイクル範囲を設定し、クリックでオン・オフを切り替えます。テキスト入力中は編集ショートカットが誤発火しないように分離しています。その他の操作はヘッダー右の「⋯」→Keyboard and editingから確認できます。
 
 mono/stereoのWAV（PCM 8/16/24/32bit・32bit float）、MP3、FLAC、AIFF、OGG/Vorbis、M4A/MP4（AAC-LC・ALAC）、AAC、CAFを読み込み、プロジェクトのレートへ線形補間します。WAVは従来のパディング許容読込を維持し、その他はSymphonia 0.6.1でデコードします。分割・トリムは原音声を共有する非破壊編集。保存では共有音声も各クリップへJSONで埋め込むため、大きなセッションには容量・読込メモリ面の制約があります。録音、MIDI、音符を検出するピッチ補正、独立したタイムストレッチ編集は未実装です。CLAPエフェクトを読み込めますが、音源／MIDIプラグインは未対応です。
 

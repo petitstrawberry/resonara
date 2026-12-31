@@ -93,7 +93,6 @@ enum Dialog {
     Help,
     InsertValue(RoutingTarget, usize),
     InsertPicker(RoutingTarget),
-    InsertActions(RoutingTarget, usize),
     ClapEditor(RoutingTarget, usize),
     ClapPicker(RoutingTarget),
     SendPicker(RoutingTarget, Option<usize>),
@@ -120,6 +119,10 @@ struct Drag {
     before: Snapshot,
     mode: DragMode,
     moved: bool,
+    /// The regions that move, and which of them is held.
+    group: Vec<resonara_core::RegionId>,
+    held: usize,
+    copied: bool,
 }
 struct Channel {
     gain: State<f32>,
@@ -151,6 +154,8 @@ struct Model {
     selected: usize,
     selected_bus: Option<BusId>,
     clip: Option<usize>,
+    /// All selected regions, if they are more than `clip`.
+    group: Vec<resonara_core::RegionId>,
     undo: Vec<History>,
     redo: Vec<History>,
     version: u64,
@@ -179,6 +184,11 @@ struct Daw {
     track_menu: State<Option<TrackMenu>>,
     menu_choice: State<usize>,
     routing_menu: State<Option<RoutingMenu>>,
+    /// Where the controls of this copy are, and where the open menu belongs. The
+    /// same channel can be in several places.
+    place: mixer::Place,
+    menu_place: Arc<std::sync::Mutex<mixer::Place>>,
+    mixer_size: State<Size>,
     routing_value: State<String>,
     plugin_fields: Rc<RefCell<Vec<(u32, State<String>)>>>,
     plugin_knobs: Rc<RefCell<Vec<(u32, widgets::knob::ParameterRange)>>>,
@@ -210,19 +220,31 @@ struct Daw {
     inspector_fader_focus: State<bool>,
     inspector_pan_focus: State<bool>,
     inspector_fraction: State<f32>,
+    /// The share of the details above the strips of the inspector, 0 at first.
+    inspector_split: State<f32>,
+    /// The send whose receiver the inspector shows beside its channel. Without
+    /// one it shows the output of the channel.
+    followed_send: State<Option<(RoutingTarget, BusId)>>,
     panel_fraction: State<f32>,
+    /// The height of the work area when the arrangement was measured last.
+    panel_basis: Rc<Cell<f32>>,
     panel_visible: State<bool>,
     panel_tab: State<usize>,
     region_editor: Rc<region_editor::RegionEditor>,
     region_job: Rc<RefCell<Option<region_processing::RegionJob>>>,
     snap: State<bool>,
-    tool: State<usize>,
+    tool: State<selection::Tool>,
+    /// The tool while Command is held.
+    command_tool: State<selection::Tool>,
+    /// The open menu of the tools: whether it is the one for Command.
+    tool_menu: State<Option<bool>>,
     /// Track and time where a click would split, while a click does that.
     cut: State<Option<(usize, f64)>>,
-    /// The selected time, also while the pointer changes it.
-    range: State<Option<selection::TimeRange>>,
-    range_drag: Rc<Cell<Option<selection::RangeDrag>>>,
-    range_copy: Rc<RefCell<Option<resonara_core::RangeCopy>>>,
+    marquee: State<Option<selection::Marquee>>,
+    marquee_drag: Rc<RefCell<Option<selection::MarqueeDrag>>>,
+    region_copy: Rc<RefCell<Option<resonara_core::RegionCopy>>>,
+    /// The track and the distance at which the pointer is.
+    hovered: Rc<Cell<Option<(usize, f32)>>>,
     /// The loop as it is shown; the project has the one that plays.
     cycle: State<Option<resonara_core::Cycle>>,
     cycle_drag: Rc<Cell<Option<selection::CycleDrag>>>,
@@ -273,6 +295,7 @@ impl Daw {
                 selected: 0,
                 selected_bus: None,
                 clip: None,
+                group: vec![],
                 undo: vec![],
                 redo: vec![],
                 version: 1,
@@ -301,6 +324,9 @@ impl Daw {
             track_menu: state(32, None),
             menu_choice: state(33, 0),
             routing_menu: state(37, None),
+            place: mixer::Place::Inspector,
+            menu_place: Arc::new(std::sync::Mutex::new(mixer::Place::Inspector)),
+            mixer_size: state(53, mixer::WINDOW),
             routing_value: state(38, String::new()),
             plugin_fields: Rc::new(RefCell::new(vec![])),
             plugin_knobs: Rc::new(RefCell::new(vec![])),
@@ -331,17 +357,23 @@ impl Daw {
             inspector_fader_focus: state(40, false),
             inspector_pan_focus: state(41, false),
             inspector_fraction: state(26, 0.185),
+            inspector_split: state(56, 0.),
+            followed_send: state(57, None),
             panel_fraction: state(27, 0.),
+            panel_basis: Rc::default(),
             panel_visible: state(18, true),
             panel_tab: state(42, lower_panel::PanelTab::Mixer as usize),
             region_editor: Rc::new(region_editor::RegionEditor::new()),
             region_job: Rc::new(RefCell::new(None)),
             snap: state(19, true),
-            tool: state(20, 0),
+            tool: state(20, selection::Tool::Pointer),
+            command_tool: state(54, selection::Tool::Scissors),
+            tool_menu: state(55, None),
             cut: state(49, None),
-            range: state(50, None),
-            range_drag: Rc::default(),
-            range_copy: Rc::default(),
+            marquee: state(50, None),
+            marquee_drag: Rc::default(),
+            region_copy: Rc::default(),
+            hovered: Rc::default(),
             cycle: state(51, None),
             cycle_drag: Rc::default(),
             row: state(52, theme::ROW),
@@ -392,6 +424,7 @@ impl Daw {
                 .get(m.selected)
                 .is_some_and(|t| *i < t.clips.len())
         });
+        m.group.clear();
         m.version = s.version;
         m.current_path = s.path;
     }
@@ -511,7 +544,7 @@ impl Daw {
             m.channels[i].pan.set(m.project.tracks[i].pan);
         }
         Self::refresh_bus_channels(&mut m);
-        self.refresh_ranges(&m);
+        self.refresh_cycle(&m);
         if waveforms {
             if self.profiler.borrow().active() {
                 self.profiler.borrow_mut().waveform_refreshes += 1;
@@ -519,20 +552,24 @@ impl Daw {
             let width = self.timeline_width();
             let start = self.view_start.get();
             let span = self.view_span.get();
+            let chosen = m.chosen();
             let Model {
                 project,
                 peaks,
                 channels,
-                selected,
-                clip,
                 ..
             } = &mut *m;
             peaks.retain(&project.tracks);
             for (i, t) in project.tracks.iter().enumerate() {
+                let selected: Vec<_> = chosen
+                    .iter()
+                    .filter(|id| id.0 == i)
+                    .map(|id| id.1)
+                    .collect();
                 channels[i].mesh = wave::base(
                     t,
                     i,
-                    if i == *selected { *clip } else { None },
+                    &selected,
                     width,
                     self.row.get(),
                     start,
@@ -659,6 +696,8 @@ impl Daw {
             });
         let before = Self::snapshot(&m);
         let mut failed = None;
+        // A group is made of places, which most edits change.
+        let group = std::mem::take(&mut m.group);
         match f(&mut m).and_then(|()| Self::sync_audio(&mut m)) {
             Ok(()) => {
                 Self::history(&mut m, before, label);
@@ -666,6 +705,7 @@ impl Daw {
             }
             Err(e) => {
                 Self::restore(&mut m, before);
+                m.group = group;
                 failed = Some(format!("Could not {label}: {e}"));
             }
         }
@@ -761,12 +801,14 @@ impl Daw {
     }
     fn choose(&self, index: usize, clip: Option<usize>) {
         self.routing_menu.set(None);
+        self.followed_send.set(None);
         self.finish_mix();
         let mut m = self.model.borrow_mut();
         if index < m.project.tracks.len() {
             m.selected = index;
             m.selected_bus = None;
             m.clip = clip;
+            m.group.clear();
         }
         drop(m);
         self.refresh(true);
@@ -1084,20 +1126,20 @@ impl Daw {
             .into_iter()
             .find(|seconds| inside(at) && inside(*seconds))
     }
-    fn use_tool(&self, tool: usize) {
-        self.tool.set(tool);
-        self.preview_cut(None, false);
-    }
-    /// Show where a click cuts, with the pointer at a distance from the left edge
-    /// of a track.
-    fn preview_cut(&self, pointer: Option<(usize, f32)>, alt: bool) {
-        let splits = self.tool.get() == 1 || alt;
+    /// Show where the scissors would cut, with the pointer at a distance from the
+    /// left edge of a track.
+    fn preview_cut(&self, pointer: Option<(usize, f32)>, tool: selection::Tool) {
         let cut = pointer
-            .filter(|_| splits && !self.busy())
+            .filter(|_| tool == selection::Tool::Scissors && !self.busy())
             .and_then(|(index, x)| Some((index, self.cut_at(index, x)?)));
         if self.cut.get() != cut {
             self.cut.set(cut);
         }
+    }
+    /// The pointer is over a track, or modifier keys changed there.
+    fn hover_lane(&self, pointer: Option<(usize, f32)>, keys: scarlet_ui::event::KeyModifiers) {
+        self.hovered.set(pointer);
+        self.preview_cut(pointer, self.tool_with(keys));
     }
     /// A click that splits. The playhead and the transport stay as they are.
     fn cut_press(&self, index: usize, x: f32) {
@@ -1213,6 +1255,22 @@ impl Daw {
             Err(e) => self.fail(e.to_string()),
         }
     }
+    /// Go to the start of the next or the previous bar.
+    fn step_bar(&self, direction: f64) {
+        let bar = {
+            let project = &self.model.borrow().project;
+            project.time_signature.beat_seconds(project.tempo)
+                * f64::from(project.time_signature.numerator)
+        };
+        let at = self.playhead.get() / bar;
+        // Just behind a bar line counts as on it.
+        let next = if direction > 0. {
+            (at + 1e-6).floor() + 1.
+        } else {
+            (at - 1e-6).ceil() - 1.
+        };
+        self.seek((next * bar).max(0.));
+    }
     fn zoom(&self, factor: f64) {
         let old = self.view_span.get();
         let span = (old * factor).clamp(0.05, 86400.);
@@ -1272,13 +1330,7 @@ impl Daw {
     fn smart_zoom(&self) {
         match self.pointer.get() {
             Some((Area::Timeline, _)) => {
-                let before = (self.view_start.get(), self.view_span.get());
-                if self.selected_time().is_some() {
-                    self.zoom_selection();
-                }
-                if before == (self.view_start.get(), self.view_span.get()) {
-                    self.fit();
-                }
+                self.zoom_selection();
             }
             Some((Area::Waveform, _)) => {
                 if self.region_editor.selection.get().range().is_empty() {
@@ -1336,6 +1388,9 @@ impl Daw {
         m.selected_bus = None;
         self.routing_menu.set(None);
         m.clip = hit;
+        if clicks >= 2 || !hit.is_some_and(|clip| m.group.contains(&(index, clip))) {
+            m.group.clear();
+        }
         if clicks >= 2 && hit.is_some() {
             m.drag = None;
             drop(m);
@@ -1358,8 +1413,16 @@ impl Daw {
             } else {
                 DragMode::Move
             };
+            if mode != DragMode::Move {
+                m.group.clear();
+            }
+            let group = m.chosen();
+            let held = group.iter().position(|id| *id == (index, ci)).unwrap_or(0);
             let before = Self::snapshot(&m);
             m.drag = Some(Drag {
+                group,
+                held,
+                copied: false,
                 track: index,
                 clip: ci,
                 x,
@@ -1379,13 +1442,15 @@ impl Daw {
         true
     }
     /// The pointer moved during a press on the timeline.
-    fn clip_drag(&self, x: f32) -> bool {
+    /// Regions go `rows` tracks down, and stay where they were as well with `copy`.
+    fn clip_drag(&self, x: f32, rows: isize, copy: bool) -> bool {
         let width = self.timeline_width();
         let mut m = self.model.borrow_mut();
         let Some(mut drag) = m.drag.take() else {
             return false;
         };
-        if (x - drag.x).abs() < 3. && !drag.moved {
+        let rows = if drag.mode == DragMode::Move { rows } else { 0 };
+        if (x - drag.x).abs() < selection::SLOP && rows == 0 && !drag.moved {
             m.drag = Some(drag);
             return true;
         }
@@ -1400,13 +1465,43 @@ impl Daw {
                 (s * rate as f64).round() / rate as f64
             }
         };
+        if drag.mode == DragMode::Move {
+            let start = drag.original.start;
+            let to = quantize(start as f64 / rate as f64 + delta).max(0.) * rate as f64;
+            m.project.tracks = drag.before.project.tracks.clone();
+            let first = m.project.regions_span(&drag.group).map_or(0, |span| span.0);
+            let frames = (to.round() as i64 - start as i64).max(-(first as i64));
+            let top = drag.group.iter().map(|id| id.0).min().unwrap_or(0) as isize;
+            let bottom = drag.group.iter().map(|id| id.0).max().unwrap_or(0) as isize;
+            let last = m.project.tracks.len() as isize - 1;
+            let rows = rows.clamp(-top, last - bottom);
+            // Tracks of another kind do not take them: they stay on theirs.
+            let placed = [rows, 0].into_iter().find_map(|rows| {
+                if !copy {
+                    return m.project.move_regions(&drag.group, frames, rows).ok();
+                }
+                let copied = m.project.copy_regions(&drag.group)?;
+                let at = first.saturating_add_signed(frames);
+                m.project
+                    .paste_regions((top + rows) as usize, at, &copied)
+                    .ok()
+            });
+            if let Some(group) = placed {
+                let (track, clip) = group[drag.held];
+                m.selected = track;
+                m.clip = Some(clip);
+                m.group = group;
+            }
+            drag.copied = copy;
+            m.drag = Some(drag);
+            drop(m);
+            self.refresh(true);
+            return true;
+        }
         let c = &mut m.project.tracks[drag.track].clips[drag.clip];
         *c = drag.original.clone();
         match drag.mode {
-            DragMode::Move => {
-                c.start = (quantize(c.start as f64 / rate as f64 + delta).max(0.) * rate as f64)
-                    .round() as u64
-            }
+            DragMode::Move => {}
             DragMode::Left => {
                 let wanted =
                     (quantize(c.start as f64 / rate as f64 + delta) * rate as f64).round() as i64;
@@ -1461,7 +1556,9 @@ impl Daw {
                     Ok(()) => Self::history(
                         &mut m,
                         d.before,
-                        if d.mode == DragMode::Move {
+                        if d.copied {
+                            "Copy region"
+                        } else if d.mode == DragMode::Move {
                             "Move region"
                         } else {
                             "Trim region"
@@ -1472,6 +1569,9 @@ impl Daw {
                         self.fail(format!("Could not edit region: {error}"));
                     }
                 }
+            } else {
+                // A click on one region of a group chooses that one.
+                m.group.clear();
             }
         }
         drop(m);
@@ -1482,6 +1582,7 @@ impl Daw {
         let mut m = self.model.borrow_mut();
         if let Some(d) = m.drag.take() {
             Self::restore(&mut m, d.before);
+            m.group = d.group;
         }
         drop(m);
         self.refresh(true);
@@ -1936,18 +2037,25 @@ impl Daw {
                 }
                 KeyCode::Char('o' | 'O') => self.request_open(),
                 KeyCode::Char('i' | 'I') => self.open_dialog(FileAction::Import),
-                KeyCode::Char('e' | 'E') => self.open_dialog(FileAction::Export),
+                KeyCode::Char('b' | 'B') => self.open_dialog(FileAction::Export),
                 KeyCode::Char('z' | 'Z') => self.undo(modifiers.shift),
                 KeyCode::Char('y' | 'Y') => self.undo(true),
-                KeyCode::Char('d' | 'D') => self.duplicate_selection(),
+                KeyCode::Char('d' | 'D') => self.duplicate(),
+                KeyCode::Char('r' | 'R') => self.repeat_selection(),
+                KeyCode::Char('t' | 'T') => self.split(),
+                KeyCode::Char('u' | 'U') => self.cycle_selection(),
                 KeyCode::Char('a' | 'A') => self.select_everything(),
                 KeyCode::Char('c' | 'C') => {
                     self.copy_selection();
                 }
                 KeyCode::Char('x' | 'X') => self.cut_selection(),
-                KeyCode::Char('v' | 'V') if self.range_copy.borrow().is_some() => {
+                KeyCode::Char('v' | 'V') if self.region_copy.borrow().is_some() => {
                     self.paste_selection()
                 }
+                KeyCode::Left => self.zoom(2.),
+                KeyCode::Right => self.zoom(0.5),
+                KeyCode::Up => self.scale_rows(0.8),
+                KeyCode::Down => self.scale_rows(1.25),
                 KeyCode::Char('v' | 'V')
                     if self.panel_visible.get()
                         && self.panel_mode() == lower_panel::PanelTab::Editor =>
@@ -1960,28 +2068,31 @@ impl Daw {
         }
         match keycode {
             KeyCode::Space => self.play(),
-            KeyCode::Home => self.seek(0.),
+            KeyCode::Home | KeyCode::Enter => self.seek(0.),
             KeyCode::Escape => {
                 self.routing_menu.set(None);
                 let dragging = self.model.borrow().drag.is_some();
-                let ranging = self.cancel_range_drag() || self.cancel_cycle_drag();
+                let drawing = self.cancel_marquee() || self.cancel_cycle_drag();
                 if !self.cancel_ruler_drag() {
                     self.cancel_drag();
                 }
-                if dragging || ranging {
-                } else if self.range.get().is_some() {
-                    self.set_range(None);
-                } else {
-                    self.use_tool(0);
+                if !dragging && !drawing {
+                    self.use_tool(selection::Tool::Pointer);
                 }
             }
             KeyCode::Delete | KeyCode::Backspace => self.delete_selection(),
             KeyCode::Up => self.select(-1),
             KeyCode::Down => self.select(1),
-            KeyCode::Char('s' | 'S') => self.split_selection(),
-            KeyCode::Char('l' | 'L') => self.toggle_loop(),
+            KeyCode::Char('s' | 'S') => {
+                let i = self.model.borrow().selected;
+                if self.model.borrow().selected_bus.is_none() {
+                    self.mix(i, None, None, Some(true));
+                }
+            }
+            KeyCode::Char('t' | 'T') => self.tool_menu.set(Some(false)),
             KeyCode::Char('z' | 'Z') => self.zoom_selection(),
-            KeyCode::Char('c' | 'C') => self.toggle_metronome(),
+            KeyCode::Char('c' | 'C') => self.toggle_cycle(),
+            KeyCode::Char('k' | 'K') => self.toggle_metronome(),
             KeyCode::Char('m' | 'M') => {
                 let selected_bus = self.model.borrow().selected_bus;
                 if let Some(id) = selected_bus {
@@ -1994,9 +2105,8 @@ impl Daw {
             KeyCode::Char('x' | 'X') => self.toggle_panel(lower_panel::PanelTab::Mixer),
             KeyCode::Char('e' | 'E') => self.toggle_panel(lower_panel::PanelTab::Editor),
             KeyCode::Char('i' | 'I') => self.inspector.set(!self.inspector.get()),
-            KeyCode::Char('1') => self.use_tool(0),
-            KeyCode::Char('2') => self.use_tool(1),
-            KeyCode::Char('3') => self.use_tool(2),
+            KeyCode::Char(',') => self.step_bar(-1.),
+            KeyCode::Char('.') => self.step_bar(1.),
             KeyCode::Char('+' | '=') => self.zoom(0.5),
             KeyCode::Char('-') => self.zoom(2.),
             KeyCode::Char('f' | 'F') => self.fit(),
@@ -2007,8 +2117,22 @@ impl Daw {
         true
     }
     fn sync_content_size(&self, size: Size) {
-        if self.size.get() != size {
-            self.size.set(size);
+        if self.size.get() == size {
+            return;
+        }
+        // The lower pane and the strips of the inspector keep their height.
+        let before = self.workspace_height();
+        self.size.set(size);
+        let after = self.workspace_height();
+        for (share, taken) in [
+            (&self.panel_fraction, theme::GAP),
+            (&self.inspector_split, inspector::TITLE + theme::GAP),
+        ] {
+            let old = share.get();
+            if old > 0. && before != after {
+                let lower = (before - taken) * (1. - old);
+                share.set((1. - lower / (after - taken)).clamp(0.05, 0.95));
+            }
         }
     }
     fn finish_profile(&self) {
@@ -2053,11 +2177,15 @@ impl View for Daw {
             &self.inspector,
             &self.inspector_details,
             &self.inspector_fraction,
+            &self.inspector_split,
+            &self.followed_send,
             &self.panel_fraction,
             &self.panel_visible,
             &self.panel_tab,
             &self.snap,
             &self.tool,
+            &self.command_tool,
+            &self.tool_menu,
             &self.row,
             &self.view_start,
             &self.view_span,
@@ -2091,7 +2219,17 @@ impl Application for Daw {
         let window = window
             .window_title_bar(scarlet_ui::WindowTitleBar::SystemOverlay)
             .content_safe_area(scarlet_ui::SafeAreaEdges::NONE);
-        WindowGroup::new("resonara", window)
+        let mixer = Window::new("Mixer", mixer::MixerWindow(self.at(mixer::Place::Window)))
+            .scene_key(mixer::SCENE)
+            .open_at_launch(false)
+            .size(mixer::WINDOW)
+            .min_size(Size::new(420., 360.))
+            .app_id("org.scarlet-os.resonara")
+            .remember_frame("mixer")
+            .follow_system_color_scheme()
+            .background_color(SystemColor::Background)
+            .menu_bar(commands::menu_bar());
+        (WindowGroup::new("resonara", window), mixer)
     }
     // The window descriptor is fixed. Content dependencies are subscribed by
     // the inner Daw component; subscribing here would rebuild it twice.
@@ -2103,6 +2241,9 @@ impl Application for Daw {
         context: &WindowContext,
         _: &mut dyn scarlet_ui::PlatformWindow,
     ) {
+        if context.scene_key.as_str() == mixer::SCENE {
+            return;
+        }
         self.window_id.set(Some(context.window_id));
         // Playback, meters, workers and plugin timers are polled once per cycle.
         // The runner sleeps between events, so keep a steady wake while open.
@@ -2115,7 +2256,11 @@ impl Application for Daw {
         // Native resize events may be queued echoes. Publish the final actual
         // content geometry is published after layout, following the final resize.
     }
-    fn on_window_close_requested(&mut self, _: &WindowContext) -> bool {
+    fn on_window_close_requested(&mut self, context: &WindowContext) -> bool {
+        if context.scene_key.as_str() == mixer::SCENE {
+            self.finish_mix();
+            return true;
+        }
         if self.busy() {
             return false;
         }
@@ -2126,10 +2271,18 @@ impl Application for Daw {
             self.dialog.set(Dialog::ConfirmClose);
             false
         } else {
+            scarlet_ui::dismiss_window(mixer::SCENE);
             true
         }
     }
-    fn on_window_sync(&mut self, _: &WindowContext, window: &mut dyn scarlet_ui::PlatformWindow) {
+    fn on_window_sync(
+        &mut self,
+        context: &WindowContext,
+        window: &mut dyn scarlet_ui::PlatformWindow,
+    ) {
+        if context.scene_key.as_str() == mixer::SCENE {
+            return;
+        }
         #[cfg(target_os = "macos")]
         {
             title_bar::place_buttons(window, f64::from(theme::GAP + shell::HEADER_BAR * 0.5));
@@ -2138,6 +2291,13 @@ impl Application for Daw {
                 match gesture {
                     trackpad::Gesture::Pinch { scale, vertical } => self.pinch(scale, vertical),
                     trackpad::Gesture::Tap => self.smart_zoom(),
+                    trackpad::Gesture::Command(held) => self.hover_lane(
+                        self.hovered.get(),
+                        scarlet_ui::event::KeyModifiers {
+                            super_key: held,
+                            ..Default::default()
+                        },
+                    ),
                 }
             }
         }

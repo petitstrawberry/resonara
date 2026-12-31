@@ -35,7 +35,7 @@ impl Daw {
                 click_count,
                 ..
             }) => self.clip_press(index, *x as f32, *click_count as u32),
-            Event::Mouse(MouseEvent::Moved { x, .. }) => self.clip_drag(*x as f32),
+            Event::Mouse(MouseEvent::Moved { x, .. }) => self.clip_drag(*x as f32, 0, false),
             Event::Mouse(MouseEvent::ButtonReleased {
                 button: MouseButton::Left,
                 ..
@@ -1682,7 +1682,7 @@ fn waveform_vertices_draw_true_stereo_lanes_and_one_mono_lane_at_each_height() {
             let vertices = wave::vertices(
                 &clip_track,
                 0,
-                None,
+                &[],
                 64.,
                 height,
                 0.,
@@ -1723,7 +1723,7 @@ fn waveform_vertices_draw_true_stereo_lanes_and_one_mono_lane_at_each_height() {
             let mesh = wave::base(
                 &clip_track,
                 0,
-                None,
+                &[],
                 64.,
                 height,
                 0.,
@@ -2080,7 +2080,7 @@ fn selected_waveform_draws_trim_handles_only_at_real_visible_clip_endpoints() {
                 let vertices = wave::vertices(
                     &track,
                     0,
-                    selected,
+                    selected.as_slice(),
                     width,
                     height,
                     offset,
@@ -3089,7 +3089,7 @@ fn metronome_empty_transport_and_live_toggle_keep_audio_and_project_state() {
     let s = Daw::new(Project::default());
     let before = s.model.borrow().project.clone();
     assert!(s.handle_key(KeyEvent::Pressed {
-        keycode: KeyCode::Char('c'),
+        keycode: KeyCode::Char('k'),
         modifiers: KeyModifiers::default()
     }));
     assert!(s.metronome.get());
@@ -3583,12 +3583,7 @@ fn insert_context_keyboard_moves_removes_and_undoes_without_hidden_controls() {
     s.add_insert(target, InsertKind::Gain { gain: 0.5 });
     s.add_insert(target, InsertKind::Delay { frames: 12 });
     let before = Daw::snapshot(&s.model.borrow());
-    s.open_insert_actions(target, 1);
-    s.menu_choice.set(2);
-    s.handle_key(KeyEvent::Pressed {
-        keycode: KeyCode::Enter,
-        modifiers: KeyModifiers::default(),
-    });
+    s.insert_action(target, 1, 2);
     assert!(matches!(
         s.model.borrow().project.tracks[0].routing.inserts[0].kind,
         InsertKind::Delay { .. }
@@ -3596,7 +3591,6 @@ fn insert_context_keyboard_moves_removes_and_undoes_without_hidden_controls() {
     assert!(s.dialog.get() == Dialog::None);
     s.undo(false);
     assert_snapshot(&s.model.borrow(), &before);
-    s.open_insert_actions(target, 1);
     s.insert_action(target, 1, 4);
     assert_eq!(s.model.borrow().project.tracks[0].routing.inserts.len(), 1);
     s.undo(false);

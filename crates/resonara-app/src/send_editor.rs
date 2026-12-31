@@ -11,6 +11,7 @@ impl Daw {
         self.routing_menu.set(None);
         self.menu_choice.set(0);
         self.dialog_error.set(String::new());
+        self.open_menu_here();
         self.dialog.set(Dialog::SendPicker(target, slot));
     }
     pub(super) fn open_send_actions(&self, target: RoutingTarget, slot: usize) {
@@ -20,6 +21,7 @@ impl Daw {
         self.finish_mix();
         self.clear_control_focus();
         self.menu_choice.set(0);
+        self.open_menu_here();
         self.dialog.set(Dialog::SendActions(target, slot));
     }
     pub(super) fn send_choices(

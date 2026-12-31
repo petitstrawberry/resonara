@@ -1,45 +1,56 @@
-//! A selected stretch of time on some tracks, and the loop above the tracks.
+//! Tools of the arrangement, groups of selected regions, and the cycle in the
+//! ruler.
 use super::*;
-use crate::theme::{self, HEADER, LOOP};
-use resonara_core::{Cycle, RangeCopy};
-use std::ops::RangeInclusive;
+use crate::theme::{self, CYCLE};
+use resonara_core::{Cycle, RegionCopy, RegionId};
+use scarlet_ui::event::KeyModifiers;
 
 /// How far the pointer moves before a press becomes a drag.
-const SLOP: f32 = 3.;
-/// How close to an end of the loop a press moves that end.
+pub(super) const SLOP: f32 = 3.;
+/// How close to an end of the cycle a press moves that end.
 const EDGE: f32 = 6.;
 
-/// Times are project frames.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) struct TimeRange {
-    pub start: u64,
-    pub end: u64,
-    pub first: usize,
-    pub last: usize,
+/// What a click on the tracks does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tool {
+    Pointer,
+    Scissors,
+    Eraser,
 }
-impl TimeRange {
-    fn tracks(self) -> RangeInclusive<usize> {
-        self.first..=self.last
+impl Tool {
+    pub const ALL: [Self; 3] = [Self::Pointer, Self::Scissors, Self::Eraser];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pointer => "Pointer",
+            Self::Scissors => "Scissors",
+            Self::Eraser => "Eraser",
+        }
     }
-    fn contains(self, track: usize, frame: u64) -> bool {
-        self.tracks().contains(&track) && (self.start..self.end).contains(&frame)
+    /// The key that chooses it while the menu of the tools is open.
+    pub fn key(self) -> char {
+        match self {
+            Self::Pointer => 't',
+            Self::Scissors => 'i',
+            Self::Eraser => 'e',
+        }
     }
 }
 
-#[derive(Clone, Copy)]
-enum RangeMode {
-    /// From here to the pointer.
-    Select { track: usize, at: f64 },
-    /// What is inside goes with the pointer.
-    Move { from: TimeRange },
+/// A rectangle drawn around regions: seconds, and pixels from the top of the
+/// first track.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) struct Marquee {
+    from: f64,
+    to: f64,
+    top: f32,
+    bottom: f32,
 }
-#[derive(Clone, Copy)]
-pub(super) struct RangeDrag {
-    mode: RangeMode,
-    /// The press, on its track.
+pub(super) struct MarqueeDrag {
     track: usize,
     start: Point,
     moved: bool,
+    /// Selected before, and kept.
+    base: Vec<RegionId>,
 }
 
 #[derive(Clone, Copy)]
@@ -56,45 +67,109 @@ pub(super) struct CycleDrag {
     moved: bool,
 }
 
-/// The selected range on one track.
-pub(super) fn range_shade(
-    range: State<Option<TimeRange>>,
+/// The part of the rectangle on one track.
+pub(super) fn marquee_shade(
+    marquee: State<Option<Marquee>>,
     index: usize,
     start: f64,
     span: f64,
-    rate: u32,
 ) -> impl View + Clone {
-    let shown = range.clone();
+    let shown = marquee.clone();
     Drawing::new(move |ctx, size| {
-        let Some(range) = shown.get().filter(|range| range.tracks().contains(&index)) else {
+        let Some(area) = shown.get() else { return };
+        let offset = index as f32 * size.height;
+        let (top, bottom) = (area.top - offset, area.bottom - offset);
+        if bottom < 0. || top > size.height {
             return;
-        };
-        let x = |frame: u64| {
-            let at = (frame as f64 / f64::from(rate) - start) / span * f64::from(size.width);
-            at.clamp(-4., f64::from(size.width) + 4.) as f32
-        };
-        let (left, right) = (x(range.start), x(range.end));
-        let ink = ColorPalette::current().text_primary();
-        ctx.fill_rect(
-            Rect::from_xywh(left, 0., right - left, size.height),
-            ink.with_opacity(0.16),
-        );
-        let edge = ink.with_opacity(0.7);
-        for x in [left, right - 1.] {
-            ctx.fill_rect(Rect::from_xywh(x, 0., 1., size.height), edge);
         }
-        for (track, y) in [(range.first, 0.), (range.last, size.height - 1.)] {
-            if track == index {
+        let x = |at: f64| {
+            let x = (at - start) / span * f64::from(size.width);
+            x.clamp(-4., f64::from(size.width) + 4.) as f32
+        };
+        let (left, right) = (x(area.from), x(area.to));
+        let ink = ColorPalette::current().text_primary();
+        let (from, to) = (top.max(0.), bottom.min(size.height));
+        ctx.fill_rect(
+            Rect::from_xywh(left, from, right - left, to - from),
+            ink.with_opacity(0.08),
+        );
+        let edge = ink.with_opacity(0.6);
+        for x in [left, right - 1.] {
+            ctx.fill_rect(Rect::from_xywh(x, from, 1., to - from), edge);
+        }
+        for y in [top, bottom - 1.] {
+            if (0. ..size.height).contains(&y) {
                 ctx.fill_rect(Rect::from_xywh(left, y, right - left, 1.), edge);
             }
         }
     })
-    .redraw_on(&range)
+    .redraw_on(&marquee)
     .accessibility_hidden(true)
 }
 
+/// The cycle, in the upper part of the ruler.
+pub(super) fn cycle_bar(
+    cycle: State<Option<Cycle>>,
+    start: f64,
+    span: f64,
+    rate: u32,
+) -> impl View + Clone {
+    let shown = cycle.clone();
+    Drawing::new(move |ctx, size| {
+        let palette = ColorPalette::current();
+        ctx.fill_rect(
+            Rect::from_xywh(0., 0., size.width, CYCLE),
+            palette.text_primary().with_opacity(0.04),
+        );
+        let Some(cycle) = shown.get() else { return };
+        let x = |frame: u64| {
+            let at = (frame as f64 / f64::from(rate) - start) / span * f64::from(size.width);
+            at.clamp(-8., f64::from(size.width) + 8.) as f32
+        };
+        let (left, right) = (x(cycle.start), x(cycle.end));
+        let color = if cycle.enabled {
+            palette.primary().with_opacity(0.75)
+        } else {
+            palette.text_primary().with_opacity(0.16)
+        };
+        ctx.fill_rounded_rect(
+            Rect::from_xywh(left, 0., (right - left).max(2.), CYCLE),
+            3.,
+            color,
+        );
+    })
+    .redraw_on(&cycle)
+    .accessibility_hidden(true)
+}
+
+impl Model {
+    /// The selected regions: those of a group, or the one that is shown in the
+    /// inspector and the editor, which belongs to every group.
+    pub(super) fn chosen(&self) -> Vec<RegionId> {
+        let Some(clip) = self.clip else {
+            return vec![];
+        };
+        let first = (self.selected, clip);
+        if self.group.contains(&first) {
+            self.group.clone()
+        } else {
+            vec![first]
+        }
+    }
+    fn choose_group(&mut self, group: Vec<RegionId>) {
+        if let Some(&(track, clip)) = group.first() {
+            self.selected = track;
+            self.selected_bus = None;
+            self.clip = Some(clip);
+        } else {
+            self.clip = None;
+        }
+        self.group = group;
+    }
+}
+
 impl Daw {
-    fn time_at(&self, x: f32) -> f64 {
+    pub(super) fn time_at(&self, x: f32) -> f64 {
         let width = f64::from(self.timeline_width());
         (self.view_start.get() + f64::from(x) / width * self.view_span.get()).max(0.)
     }
@@ -104,345 +179,359 @@ impl Daw {
     fn frame_seconds(&self, frame: u64) -> f64 {
         frame as f64 / f64::from(self.model.borrow().project.sample_rate)
     }
-    /// The frames between two times, in either order, on the grid.
-    fn frames_between(&self, a: f64, b: f64) -> Option<(u64, u64)> {
-        let [a, b] = [a, b].map(|at| self.frame(self.snap_position(at)));
-        (a != b).then(|| (a.min(b), a.max(b)))
-    }
-
-    pub(super) fn set_range(&self, range: Option<TimeRange>) {
-        if self.range.get() != range {
-            self.range.set(range);
-            self.changed();
-        }
-    }
-    /// Forget tracks that are gone, and show the loop of the project.
-    pub(super) fn refresh_ranges(&self, m: &Model) {
-        let count = m.project.tracks.len();
-        let range = self.range.get().and_then(|mut range| {
-            range.last = range.last.min(count.checked_sub(1)?);
-            (range.first <= range.last).then_some(range)
-        });
-        if self.range.get() != range {
-            self.range.set(range);
-        }
+    pub(super) fn refresh_cycle(&self, m: &Model) {
         if self.cycle_drag.get().is_none() && self.cycle.get() != m.project.cycle {
             self.cycle.set(m.project.cycle);
         }
     }
-    /// The range, or else the selected region.
-    pub(super) fn selected_time(&self) -> Option<TimeRange> {
-        let m = self.model.borrow();
-        self.range.get().or_else(|| {
-            let clip = m.project.tracks.get(m.selected)?.clips.get(m.clip?)?;
-            Some(TimeRange {
-                start: clip.start,
-                end: clip.start + clip.frames as u64,
-                first: m.selected,
-                last: m.selected,
+
+    /// The tool of the pointer, which Command changes while it is held.
+    pub(super) fn tool_with(&self, modifiers: KeyModifiers) -> Tool {
+        if modifiers.super_key || modifiers.control {
+            self.command_tool.get()
+        } else {
+            self.tool.get()
+        }
+    }
+    pub(super) fn use_tool(&self, tool: Tool) {
+        if self.tool_menu.get().is_some() {
+            self.tool_menu.set(None);
+            self.focus.set(true);
+        }
+        self.tool.set(tool);
+        self.preview_cut(None, Tool::Pointer);
+    }
+    /// The button with a menu for one of the two tools.
+    pub(super) fn tool_button(&self, command: bool) -> AnyView {
+        let state = if command {
+            &self.command_tool
+        } else {
+            &self.tool
+        };
+        let (open, menu) = (self.tool_menu.clone(), self.clone());
+        let shown = self.tool_menu.bind_map(
+            move |current| *current == Some(command),
+            move |current, on| {
+                if on {
+                    *current = Some(command);
+                } else if *current == Some(command) {
+                    *current = None;
+                }
+            },
+        );
+        let name = state.get().name();
+        let text = if command {
+            format!("⌘ {name}")
+        } else {
+            name.to_owned()
+        };
+        AnyView::new(
+            row! {
+                Text::new(text).font_size(12.),
+                IconView::new(Icon::ChevronDown).size(IconSize::Small).color(SystemColor::TextSecondary)
+            }
+            .spacing(4.)
+            .padding_insets(EdgeInsets::new(8., 0., 5., 0.))
+            .frame_height(24.)
+            .background(SystemColor::Text.with_opacity(0.05))
+            .clip_radius(theme::CONTROL_RADIUS)
+            .on_click(move || open.set(Some(command)))
+            .popover(shown, move || {
+                let items = Tool::ALL
+                    .into_iter()
+                    .map(|tool| {
+                        let s = menu.clone();
+                        let state = if command { &menu.command_tool } else { &menu.tool };
+                        let item = MenuItemContent::new(tool.name()).checked(state.get() == tool);
+                        let key = tool.key().to_ascii_uppercase().to_string();
+                        item.shortcut(key).callback(move || {
+                            if command {
+                                s.tool_menu.set(None);
+                                s.command_tool.set(tool);
+                            } else {
+                                s.use_tool(tool);
+                            }
+                        })
+                    })
+                    .collect();
+                // The menu has the keyboard while it is open.
+                let mut content = AnyView::new(Menu::new(items).width(170.));
+                for tool in Tool::ALL {
+                    let s = menu.clone();
+                    let key = Shortcut::key(KeyCode::Char(tool.key()));
+                    content = AnyView::new(content.on_shortcut(key, move || {
+                        if command {
+                            s.tool_menu.set(None);
+                            s.command_tool.set(tool);
+                        } else {
+                            s.use_tool(tool);
+                        }
+                    }));
+                }
+                content
             })
-        })
+            .help(if command { "Tool while Command is held" } else { "Tool of the pointer · T" })
+            .accessibility_label(if command { "Command-click tool" } else { "Left-click tool" }),
+        )
     }
 
-    /// A press on a track that may select or move a range.
-    pub(super) fn range_press(&self, track: usize, at: Point, clicks: u32, extend: bool) {
+    /// The region under the pointer.
+    fn region_at(&self, track: usize, x: f32) -> Option<RegionId> {
+        let frame = self.frame(self.time_at(x));
+        let m = self.model.borrow();
+        m.project
+            .regions()
+            .filter(|id| id.0 == track)
+            .filter(|id| {
+                m.project
+                    .region_span(*id)
+                    .is_some_and(|(start, end)| (start..=end).contains(&frame))
+            })
+            .last()
+    }
+    fn set_group(&self, group: Vec<RegionId>) {
+        if self.model.borrow().chosen() != group {
+            self.model.borrow_mut().choose_group(group);
+            self.refresh(true);
+        }
+    }
+
+    /// A press on the timeline of a track.
+    pub(super) fn lane_press(&self, track: usize, at: Point, clicks: u32, keys: KeyModifiers) {
         if self.busy() || track >= self.model.borrow().project.tracks.len() {
             return;
         }
-        let time = self.time_at(at.x);
-        let old = self.range.get();
-        let pointer = self.tool.get() == 0;
-        let mut drag = RangeDrag {
-            mode: RangeMode::Select { track, at: time },
+        let hit = self.region_at(track, at.x);
+        match self.tool_with(keys) {
+            Tool::Pointer => {}
+            Tool::Scissors => {
+                self.cut_press(track, at.x);
+                self.preview_cut(Some((track, at.x)), Tool::Scissors);
+                return;
+            }
+            Tool::Eraser => {
+                self.finish_mix();
+                self.focus.set(true);
+                if let Some(region) = hit {
+                    let chosen = self.model.borrow().chosen();
+                    self.set_group(if chosen.contains(&region) {
+                        chosen
+                    } else {
+                        vec![region]
+                    });
+                    self.delete_selection();
+                }
+                return;
+            }
+        }
+        if let Some(region) = hit {
+            if keys.shift {
+                self.finish_mix();
+                self.focus.set(true);
+                let mut group = self.model.borrow().chosen();
+                match group.iter().position(|id| *id == region) {
+                    Some(place) => {
+                        group.remove(place);
+                    }
+                    None => group.push(region),
+                }
+                self.set_group(group);
+            } else {
+                self.clip_press(track, at.x, clicks);
+            }
+            return;
+        }
+        self.finish_mix();
+        self.focus.set(true);
+        let base = if keys.shift {
+            self.model.borrow().chosen()
+        } else {
+            self.choose(track, None);
+            vec![]
+        };
+        *self.marquee_drag.borrow_mut() = Some(MarqueeDrag {
             track,
             start: at,
             moved: false,
-        };
-        if extend {
-            // Keep the end that is farther away.
-            let (track, at) = match old {
-                Some(range) => {
-                    let ends = [range.start, range.end].map(|frame| self.frame_seconds(frame));
-                    let far = if (time - ends[0]).abs() < (time - ends[1]).abs() {
-                        ends[1]
-                    } else {
-                        ends[0]
-                    };
-                    let row = if track <= range.first {
-                        range.last
-                    } else {
-                        range.first
-                    };
-                    (row, far)
-                }
-                None => (self.model.borrow().selected, self.playhead.get()),
-            };
-            self.focus.set(true);
-            drag.mode = RangeMode::Select { track, at };
-            drag.moved = true;
-            self.range_drag.set(Some(drag));
-            self.range_move(drag.start);
-            return;
-        }
-        let inside = old.filter(|range| range.contains(track, self.frame(time)));
-        if let Some(from) = inside.filter(|_| pointer && clicks < 2) {
-            self.focus.set(true);
-            drag.mode = RangeMode::Move { from };
-            self.range_drag.set(Some(drag));
-            return;
-        }
-        self.set_range(None);
-        if pointer {
-            self.clip_press(track, at.x, clicks);
-            if self.model.borrow().drag.is_some() || clicks >= 2 {
-                return;
-            }
-        } else {
-            self.focus.set(true);
-            self.choose(track, None);
-        }
-        self.range_drag.set(Some(drag));
+            base,
+        });
     }
     /// The pointer moved, relative to the track of the press.
-    pub(super) fn range_move(&self, at: Point) -> bool {
-        let Some(mut drag) = self.range_drag.get() else {
-            return false;
+    pub(super) fn lane_move(&self, at: Point, keys: KeyModifiers) -> bool {
+        let row = self.row.get();
+        let (area, mut group) = {
+            let mut drag = self.marquee_drag.borrow_mut();
+            let Some(drag) = drag.as_mut() else {
+                drop(drag);
+                return self.clip_drag(at.x, (at.y / row).floor() as isize, keys.alt);
+            };
+            let (dx, dy) = (at.x - drag.start.x, at.y - drag.start.y);
+            if !drag.moved && dx.abs() < SLOP && dy.abs() < SLOP {
+                return true;
+            }
+            drag.moved = true;
+            let times = [drag.start.x, at.x].map(|x| self.time_at(x));
+            let top = drag.track as f32 * row;
+            let heights = [drag.start.y, at.y].map(|y| top + y);
+            let area = Marquee {
+                from: times[0].min(times[1]),
+                to: times[0].max(times[1]),
+                top: heights[0].min(heights[1]),
+                bottom: heights[0].max(heights[1]),
+            };
+            (area, drag.base.clone())
         };
-        let (dx, dy) = (at.x - drag.start.x, at.y - drag.start.y);
-        if !drag.moved && dx.abs() < SLOP && dy.abs() < SLOP {
-            return true;
+        self.marquee.set(Some(area));
+        let [from, to] = [area.from, area.to].map(|at| self.frame(at));
+        {
+            let m = self.model.borrow();
+            for id in m.project.regions() {
+                let top = id.0 as f32 * row;
+                let touched = top < area.bottom
+                    && top + row > area.top
+                    && m.project
+                        .region_span(id)
+                        .is_some_and(|(start, end)| start < to && end > from);
+                if touched && !group.contains(&id) {
+                    group.push(id);
+                }
+            }
         }
-        drag.moved = true;
-        self.range_drag.set(Some(drag));
-        let count = self.model.borrow().project.tracks.len();
-        let row = (drag.track as f32 + (at.y / self.row.get()).floor()).clamp(0., count as f32 - 1.)
-            as usize;
-        let time = self.time_at(at.x);
-        let range = match drag.mode {
-            RangeMode::Select { track, at } => {
-                self.frames_between(at, time).map(|(start, end)| TimeRange {
-                    start,
-                    end,
-                    first: track.min(row),
-                    last: track.max(row),
-                })
-            }
-            RangeMode::Move { from } => {
-                let start = self.frame_seconds(from.start) + time - self.time_at(drag.start.x);
-                let start = self.frame(self.snap_position(start.max(0.)));
-                let rows = row as isize - drag.track as isize;
-                let rows = rows.clamp(-(from.first as isize), (count - 1 - from.last) as isize);
-                Some(TimeRange {
-                    start,
-                    end: start + (from.end - from.start),
-                    first: from.first.saturating_add_signed(rows),
-                    last: from.last.saturating_add_signed(rows),
-                })
-            }
+        self.set_group(group);
+        true
+    }
+    pub(super) fn lane_release(&self) -> bool {
+        let Some(drag) = self.marquee_drag.take() else {
+            return self.clip_release();
         };
-        if self.range.get() != range {
-            self.range.set(range);
+        self.marquee.set(None);
+        if !drag.moved && drag.base.is_empty() {
+            self.seek(self.snap_position(self.time_at(drag.start.x)));
         }
         true
     }
-    pub(super) fn range_release(&self) -> bool {
-        let Some(drag) = self.range_drag.take() else {
+    /// Whether there was a rectangle to give up.
+    pub(super) fn cancel_marquee(&self) -> bool {
+        let Some(drag) = self.marquee_drag.take() else {
             return false;
         };
-        match drag.mode {
-            // A click inside the range chooses the region there.
-            RangeMode::Move { .. } if !drag.moved => {
-                self.set_range(None);
-                self.clip_press(drag.track, drag.start.x, 1);
-                self.clip_release();
-            }
-            RangeMode::Move { from } => {
-                let to = self.range.get();
-                self.range.set(Some(from));
-                if let Some(to) = to.filter(|to| *to != from) {
-                    self.edit_range("Move range", to, |project| {
-                        let copy = project.copy_range(from.tracks(), from.start, from.end);
-                        project.clear_range(from.tracks(), from.start, from.end);
-                        project.paste_range(to.first, to.start, &copy)
-                    });
-                }
-            }
-            // The pointer tool has moved the playhead already.
-            RangeMode::Select { .. } if !drag.moved => {
-                if self.tool.get() != 0 {
-                    self.seek(self.snap_position(self.time_at(drag.start.x)));
-                }
-            }
-            RangeMode::Select { .. } => {
-                if let Some(range) = self.range.get() {
-                    self.range_end
-                        .set(timeline::seconds_input(self.frame_seconds(range.end)));
-                    if self.model.borrow().audio.is_none() {
-                        self.seek(self.frame_seconds(range.start));
-                    }
-                }
-            }
-        }
-        self.changed();
+        self.marquee.set(None);
+        self.set_group(drag.base);
         true
     }
-    pub(super) fn cancel_range_drag(&self) -> bool {
-        let Some(drag) = self.range_drag.take() else {
-            return false;
-        };
-        self.set_range(match drag.mode {
-            RangeMode::Move { from } => Some(from),
-            RangeMode::Select { .. } => None,
-        });
-        true
+    /// A right click works on the region under it.
+    pub(super) fn menu_press(&self, track: usize, x: f32) {
+        if self.busy() {
+            return;
+        }
+        match self.region_at(track, x) {
+            Some(region) if !self.model.borrow().chosen().contains(&region) => {
+                self.set_group(vec![region])
+            }
+            Some(_) => {}
+            None => self.choose(track, None),
+        }
     }
 
-    /// Change the project and select `result`, unless the change fails.
-    fn edit_range(
-        &self,
-        label: &str,
-        result: TimeRange,
-        change: impl FnOnce(&mut Project) -> Result<()>,
-    ) -> bool {
-        let version = self.model.borrow().version;
-        self.edit(label, |m| {
-            change(&mut m.project)?;
-            m.clip = None;
-            m.selected = result.first;
-            m.selected_bus = None;
-            Ok(())
-        });
-        let done = self.model.borrow().version != version;
-        if done {
-            self.set_range(Some(result));
+    fn needs_selection(&self) -> Option<Vec<RegionId>> {
+        let chosen = self.model.borrow().chosen();
+        if chosen.is_empty() {
+            self.fail("Select a region first");
+            return None;
         }
-        done
+        Some(chosen)
     }
-    fn needs_selection(&self) -> Option<TimeRange> {
-        let range = self.selected_time();
-        if range.is_none() {
-            self.fail("Select a range or a region first");
-        }
-        range
+    fn selected_span(&self) -> Option<(u64, u64)> {
+        let m = self.model.borrow();
+        m.project.regions_span(&m.chosen())
     }
     pub(super) fn select_everything(&self) {
-        let (count, end) = {
-            let project = &self.model.borrow().project;
-            (project.tracks.len(), project.duration())
-        };
-        if count > 0 && end > 0 {
-            self.set_range(Some(TimeRange {
-                start: 0,
-                end,
-                first: 0,
-                last: count - 1,
-            }));
-        }
+        let all = self.model.borrow().project.regions().collect();
+        self.set_group(all);
     }
     pub(super) fn copy_selection(&self) -> bool {
-        let Some(range) = self.needs_selection() else {
+        let Some(chosen) = self.needs_selection() else {
             return false;
         };
-        let copy = self
-            .model
-            .borrow()
-            .project
-            .copy_range(range.tracks(), range.start, range.end);
-        if copy.is_empty() {
-            self.fail("There is nothing in the range to copy");
-            return false;
-        }
-        *self.range_copy.borrow_mut() = Some(copy);
+        let copy = self.model.borrow().project.copy_regions(&chosen);
+        *self.region_copy.borrow_mut() = copy;
         self.status.set("Copied".into());
-        self.changed();
         true
     }
     pub(super) fn cut_selection(&self) {
-        if self.busy() || !self.copy_selection() {
-            return;
-        }
-        if let Some(range) = self.selected_time() {
-            self.edit_range("Cut", range, |project| {
-                project.clear_range(range.tracks(), range.start, range.end);
-                Ok(())
-            });
+        if !self.busy() && self.copy_selection() {
+            self.delete_selection();
         }
     }
     /// Put the copy at the playhead, from the selected track down.
     pub(super) fn paste_selection(&self) {
-        let Some(copy) = self.range_copy.borrow().clone() else {
-            self.fail("Copy a range or a region before pasting");
+        let Some(copy) = self.region_copy.borrow().clone() else {
+            self.fail("Copy a region before pasting");
             return;
         };
         let start = self.frame(self.playhead.get());
         let track = self.model.borrow().selected;
         self.paste_at("Paste", track, start, &copy);
     }
-    fn paste_at(&self, label: &str, track: usize, start: u64, copy: &RangeCopy) {
-        let result = TimeRange {
-            start,
-            end: start.saturating_add(copy.length),
-            first: track,
-            last: track + copy.tracks().max(1) - 1,
-        };
-        self.edit_range(label, result, |project| {
-            project.paste_range(track, start, copy)
-        });
-    }
-    /// Repeat the range right behind itself, or else copy the track.
-    pub(super) fn duplicate_selection(&self) {
-        let Some(range) = self.range.get() else {
-            self.duplicate();
-            return;
-        };
-        let copy = self
-            .model
-            .borrow()
-            .project
-            .copy_range(range.tracks(), range.start, range.end);
-        self.paste_at("Duplicate range", range.first, range.end, &copy);
-    }
-    pub(super) fn delete_selection(&self) {
-        match self.range.get() {
-            Some(range) => {
-                self.edit_range("Delete range", range, |project| {
-                    project.clear_range(range.tracks(), range.start, range.end);
-                    Ok(())
-                });
-            }
-            None => self.delete(false),
-        }
-    }
-    pub(super) fn split_selection(&self) {
-        match self.range.get() {
-            Some(range) => {
-                self.edit_range("Split at range", range, |project| {
-                    project.split_range(range.tracks(), range.start, range.end);
-                    Ok(())
-                });
-            }
-            None => self.split(),
-        }
-    }
-    pub(super) fn zoom_selection(&self) {
-        let Some(range) = self.needs_selection() else {
-            return;
-        };
-        let [start, end] = [range.start, range.end].map(|frame| self.frame_seconds(frame));
-        let span = ((end - start) * 1.1).clamp(0.05, 86400.);
-        self.suspend_follow();
-        self.view_span.set(span);
-        self.view_start
-            .set((start - (span - (end - start)) * 0.5).max(0.));
-        self.refresh(true);
-    }
-
-    fn set_cycle(&self, label: &str, cycle: Cycle) {
+    fn paste_at(&self, label: &str, track: usize, start: u64, copy: &RegionCopy) {
         self.edit(label, |m| {
-            m.project.cycle = Some(cycle);
+            let group = m.project.paste_regions(track, start, copy)?;
+            m.choose_group(group);
             Ok(())
         });
-        // Playback behind the loop would never get into it.
+    }
+    /// The selected regions once more, right behind themselves.
+    pub(super) fn repeat_selection(&self) {
+        let Some(chosen) = self.needs_selection() else {
+            return;
+        };
+        let (copy, end) = {
+            let project = &self.model.borrow().project;
+            (project.copy_regions(&chosen), project.regions_span(&chosen))
+        };
+        let top = chosen.iter().map(|id| id.0).min();
+        if let (Some(copy), Some((_, end)), Some(top)) = (copy, end, top) {
+            self.paste_at("Repeat", top, end, &copy);
+        }
+    }
+    pub(super) fn delete_selection(&self) {
+        let chosen = self.model.borrow().chosen();
+        if chosen.len() < 2 {
+            self.delete(false);
+            return;
+        }
+        self.edit("Delete regions", |m| {
+            m.project.remove_regions(&chosen);
+            m.clip = None;
+            Ok(())
+        });
+    }
+    /// Show the selected regions, or everything when they are shown already.
+    pub(super) fn zoom_selection(&self) {
+        let before = (self.view_start.get(), self.view_span.get());
+        if let Some((start, end)) = self.selected_span() {
+            let [start, end] = [start, end].map(|frame| self.frame_seconds(frame));
+            let span = ((end - start) * 1.1).clamp(0.05, 86400.);
+            let from = (start - (span - (end - start)) * 0.5).max(0.);
+            if before != (from, span) {
+                self.suspend_follow();
+                self.view_span.set(span);
+                self.view_start.set(from);
+                self.refresh(true);
+                return;
+            }
+        }
+        self.fit();
+    }
+
+    fn set_cycle(&self, cycle: Cycle) {
+        self.edit("Set cycle", |m| {
+            let group = m.chosen();
+            m.project.cycle = Some(cycle);
+            m.group = group;
+            Ok(())
+        });
+        // Playback behind the cycle would never get into it.
         let behind = self
             .model
             .borrow()
@@ -453,40 +542,38 @@ impl Daw {
             self.seek(self.frame_seconds(cycle.start));
         }
     }
-    /// Loop the selected range. Without a new one, switch the loop on or off.
-    pub(super) fn toggle_loop(&self) {
-        let (current, whole) = {
+    /// Switch the cycle on or off. The first one is the selection, or else
+    /// everything.
+    pub(super) fn toggle_cycle(&self) {
+        let current = self.model.borrow().project.cycle;
+        match current {
+            Some(cycle) => self.set_cycle(Cycle {
+                enabled: !cycle.enabled,
+                ..cycle
+            }),
+            None => self.cycle_selection(),
+        }
+    }
+    /// Repeat the selected regions.
+    pub(super) fn cycle_selection(&self) {
+        let (start, end) = self.selected_span().unwrap_or_else(|| {
             let project = &self.model.borrow().project;
-            let bars = project.time_signature.beat_seconds(project.tempo)
-                * f64::from(project.time_signature.numerator)
-                * 4.
-                * f64::from(project.sample_rate);
+            let bar = project.time_signature.beat_seconds(project.tempo)
+                * f64::from(project.time_signature.numerator);
             let end = match project.duration() {
-                0 => bars.round() as u64,
+                0 => (bar * 4. * f64::from(project.sample_rate)).round() as u64,
                 end => end,
             };
-            (project.cycle, (0, end))
-        };
-        let on = |(start, end)| Cycle {
+            (0, end)
+        });
+        self.set_cycle(Cycle {
             start,
             end,
             enabled: true,
-        };
-        let range = self.range.get().map(|range| (range.start, range.end));
-        let next = match (range, current) {
-            (Some(ends), Some(cycle)) if ends != (cycle.start, cycle.end) => on(ends),
-            (_, Some(cycle)) => Cycle {
-                enabled: !cycle.enabled,
-                ..cycle
-            },
-            (_, None) => on(self
-                .selected_time()
-                .map_or(whole, |range| (range.start, range.end))),
-        };
-        self.set_cycle(if next.enabled { "Loop" } else { "Loop off" }, next);
+        });
     }
 
-    fn cycle_press(&self, x: f32) {
+    pub(super) fn cycle_press(&self, x: f32) {
         if self.busy() {
             return;
         }
@@ -506,7 +593,7 @@ impl Daw {
             moved: false,
         }));
     }
-    fn cycle_move(&self, x: f32) {
+    pub(super) fn cycle_move(&self, x: f32) {
         let Some(mut drag) = self.cycle_drag.get() else {
             return;
         };
@@ -545,21 +632,20 @@ impl Daw {
             }));
         }
     }
-    fn cycle_release(&self) {
+    pub(super) fn cycle_release(&self) {
         let Some(drag) = self.cycle_drag.take() else {
             return;
         };
         let shown = self.cycle.get();
         let saved = self.model.borrow().project.cycle;
         match shown {
-            Some(cycle) if drag.moved && shown != saved => self.set_cycle("Set loop", cycle),
+            Some(cycle) if drag.moved && shown != saved => self.set_cycle(cycle),
             Some(_) if !drag.moved && !matches!(drag.mode, CycleMode::New) => {
                 if let Some(cycle) = saved {
-                    let next = Cycle {
+                    self.set_cycle(Cycle {
                         enabled: !cycle.enabled,
                         ..cycle
-                    };
-                    self.set_cycle(if next.enabled { "Loop" } else { "Loop off" }, next);
+                    });
                 }
             }
             _ => {}
@@ -573,97 +659,28 @@ impl Daw {
         dragging
     }
 
-    /// The strip with the loop, between the ruler and the tracks.
-    pub(super) fn loop_row(&self, width: f32) -> AnyView {
-        let (start, span) = (self.view_start.get(), self.view_span.get());
-        let rate = f64::from(self.model.borrow().project.sample_rate);
-        let cycle = self.cycle.clone();
-        let bar = Drawing::new(move |ctx, size| {
-            let palette = ColorPalette::current();
-            ctx.fill_rect(
-                Rect::from_xywh(0., 0., size.width, size.height),
-                palette.text_primary().with_opacity(0.04),
-            );
-            let Some(cycle) = cycle.get() else {
-                return;
-            };
-            let x = |frame: u64| {
-                let at = (frame as f64 / rate - start) / span * f64::from(size.width);
-                at.clamp(-8., f64::from(size.width) + 8.) as f32
-            };
-            let (left, right) = (x(cycle.start), x(cycle.end));
-            let color = if cycle.enabled {
-                palette.primary()
-            } else {
-                palette.text_primary().with_opacity(0.28)
-            };
-            ctx.fill_rounded_rect(
-                Rect::from_xywh(left, 2., (right - left).max(2.), size.height - 4.),
-                3.,
-                color,
-            );
-        })
-        .redraw_on(&self.cycle)
-        .accessibility_hidden(true);
-        let s = self.clone();
-        let strip = bar
-            .frame(width, LOOP)
-            .clip()
-            .on_drag_gesture(
-                DragGesture::new().minimum_distance(0.),
-                move |drag| match drag.phase {
-                    GesturePhase::Started => {
-                        s.cycle_press(drag.start.x);
-                        s.cycle_move(drag.location.x);
-                    }
-                    GesturePhase::Moved => s.cycle_move(drag.location.x),
-                    GesturePhase::Ended => s.cycle_release(),
-                    _ => {
-                        s.cancel_cycle_drag();
-                    }
-                },
-            )
-            .accessibility_label("Loop range")
-            .help(
-                "Drag to set the loop, its ends or its place. Click it to switch it on or off · L",
-            );
-        AnyView::new(
-            row! {
-                row! { Spacer::new(), theme::caption("Loop").font_size(10.) }
-                    .padding_insets(EdgeInsets::new(0., 0., 8., 0.))
-                    .frame(HEADER, LOOP),
-                strip
-            }
-            .spacing(0.)
-            .frame_height(LOOP),
-        )
-    }
-
-    /// What can be done to the range, for a right click on the tracks.
-    pub(super) fn range_menu(&self) -> Menu {
-        let selected = self.range.get().is_some();
-        let item = |title: &str, shortcut: &str, enabled: bool, action: fn(&Self)| {
+    /// What can be done to the selected regions, for a right click on the tracks.
+    pub(super) fn region_menu(&self) -> Menu {
+        let item = |title: &str, shortcut: &str, action: fn(&Self)| {
             let s = self.clone();
             MenuItemContent::new(title)
                 .shortcut(shortcut)
-                .enabled(enabled)
                 .callback(move || action(&s))
         };
-        let copied = self.range_copy.borrow().is_some();
         Menu::new(vec![
-            item("Cut range", "⌘X", selected, Self::cut_selection),
-            item("Copy range", "⌘C", selected, |s| {
+            item("Cut", "⌘X", Self::cut_selection),
+            item("Copy", "⌘C", |s| {
                 s.copy_selection();
             }),
-            item("Paste at playhead", "⌘V", copied, Self::paste_selection),
-            item("Duplicate range", "⌘D", selected, Self::duplicate_selection),
-            item("Delete range", "⌫", selected, Self::delete_selection),
+            item("Paste at playhead", "⌘V", Self::paste_selection),
+            item("Repeat", "⌘R", Self::repeat_selection),
+            item("Delete", "⌫", Self::delete_selection),
             MenuItemContent::separator(),
-            item("Split at both ends", "S", selected, Self::split_selection),
-            item("Loop range", "L", selected, Self::toggle_loop),
-            item("Zoom to range", "Z", selected, Self::zoom_selection),
+            item("Split at playhead", "⌘T", Self::split),
+            item("Set cycle to regions", "⌘U", Self::cycle_selection),
+            item("Zoom to regions", "Z", Self::zoom_selection),
             MenuItemContent::separator(),
-            item("Select all", "⌘A", true, Self::select_everything),
+            item("Select all", "⌘A", Self::select_everything),
         ])
         .width(230.)
     }

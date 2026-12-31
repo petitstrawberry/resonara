@@ -109,7 +109,8 @@ impl Project {
         }
         None
     }
-    pub(crate) fn channel_routings(&self) -> impl Iterator<Item = &ChannelRouting> {
+    /// Of the tracks, then of the buses.
+    pub fn channel_routings(&self) -> impl Iterator<Item = &ChannelRouting> {
         self.tracks
             .iter()
             .map(|track| &track.routing)

@@ -1,4 +1,5 @@
-//! Zoom gestures of the trackpads of macOS, which the window does not report.
+//! Zoom gestures of the trackpads of macOS, and changes of Command over a view
+//! without the focus. The window reports neither.
 use block2::RcBlock;
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType};
 use raw_window_handle::RawWindowHandle;
@@ -14,6 +15,8 @@ pub enum Gesture {
     Pinch { scale: f64, vertical: bool },
     /// A double tap with two fingers.
     Tap,
+    /// Command was pressed or released.
+    Command(bool),
 }
 thread_local! {
     static WINDOW: Cell<Option<isize>> = const { Cell::new(None) };
@@ -40,19 +43,22 @@ pub fn listen(window: &dyn PlatformWindow) {
         });
         // The listener stays until the application ends.
         std::mem::forget(NSEvent::addLocalMonitorForEventsMatchingMask_handler(
-            NSEventMask::Magnify | NSEventMask::SmartMagnify,
+            NSEventMask::Magnify | NSEventMask::SmartMagnify | NSEventMask::FlagsChanged,
             &block,
         ));
     }
 }
 
 fn note(event: &NSEvent) {
-    // SAFETY: both kinds of event have these properties.
+    // SAFETY: each kind of event has the properties that are read from it.
     let gesture = unsafe {
         if Some(event.windowNumber()) != WINDOW.get() {
             return;
         }
-        if event.r#type() == NSEventType::SmartMagnify {
+        if event.r#type() == NSEventType::FlagsChanged {
+            let keys = event.modifierFlags();
+            Gesture::Command(keys.contains(NSEventModifierFlags::NSEventModifierFlagCommand))
+        } else if event.r#type() == NSEventType::SmartMagnify {
             Gesture::Tap
         } else {
             let keys = event.modifierFlags();
