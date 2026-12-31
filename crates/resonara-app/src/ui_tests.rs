@@ -2073,3 +2073,61 @@ fn gestures_and_the_wheel_zoom_around_the_pointer() {
     s.pinch(2., false);
     assert_eq!(s.view_span.get(), span);
 }
+
+#[test]
+fn a_moved_divider_has_its_panes_in_place_in_the_same_frame() {
+    for editor in [false, true] {
+        let s = Daw::new(project());
+        s.choose(0, Some(0));
+        let mut ui = Screen::new(&s, WIDE);
+        if editor {
+            ui.key(KeyCode::Char('e'));
+        }
+        let places = |ui: &Screen| {
+            ui.nodes()
+                .into_iter()
+                .map(|n| {
+                    let b = n.bounds;
+                    let edges = [b.origin.x, b.origin.y, b.size.width, b.size.height];
+                    (n.properties.label, edges.map(f32::round))
+                })
+                .collect::<Vec<_>>()
+        };
+        let shares = |s: &Daw| {
+            [&s.panel_fraction, &s.inspector_split, &s.inspector_fraction].map(|share| share.get())
+        };
+        let fader = |ui: &Screen| ui.first("Gain of Track 0").bounds;
+        let bottom = fader(&ui).origin.y;
+        let side = WIDE.width - GAP - s.arrangement_size.get().width - GAP / 2.;
+        let lower = WIDE.height - s.pane_height() - GAP * 1.5;
+        let strips = WIDE.height - GAP * 1.5 - s.inspector_strips_height(RoutingTarget::Track(0));
+        for (start, down) in [
+            (Point::new(WIDE.width * 0.6, lower), true),
+            (Point::new(fader(&ui).origin.x, strips), true),
+            (Point::new(side, 300.), false),
+        ] {
+            let before = shares(&s);
+            ui.press(start);
+            for step in [-12., -55., -31., 20., 38.] {
+                let (x, y) = if down {
+                    (start.x, start.y + step)
+                } else {
+                    (start.x - step, start.y)
+                };
+                ui.pipeline
+                    .handle_event(&Event::Mouse(MouseEvent::Moved { x, y }));
+                let _ = ui.pipeline.render();
+                let first = places(&ui);
+                assert_ne!(shares(&s), before, "{start:?} is not on a divider");
+                assert_eq!(fader(&ui).origin.y, bottom);
+                for _ in 0..3 {
+                    let _ = ui.pipeline.render();
+                }
+                for (now, later) in first.iter().zip(&places(&ui)) {
+                    assert_eq!(now, later, "{start:?} {step}");
+                }
+            }
+            ui.release(start);
+        }
+    }
+}

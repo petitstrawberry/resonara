@@ -585,7 +585,34 @@ impl Daw {
         )
     }
 
+    /// The arrangement, laid out for the room it has in the same frame.
     pub(super) fn arrangement(&self) -> AnyView {
+        let app = self.clone();
+        AnyView::new(GeometryReader::new(move |size| {
+            app.arrangement_resized(size);
+            app.arrangement_content()
+        }))
+    }
+
+    fn arrangement_resized(&self, size: Size) {
+        if self.arrangement_size.get() == size {
+            return;
+        }
+        self.arrangement_size.set(size);
+        if self.panel_visible.get() {
+            let full = (self.workspace_height() - theme::GAP).max(1.);
+            let share = size.height / full;
+            let resized = self.panel_basis.replace(full) != full;
+            // Only a moved divider is kept; until then the pane has its first
+            // height in every window.
+            if !resized && (share - self.pane_split()).abs() * full > 0.5 {
+                self.panel_fraction.set(share.clamp(0.1, 0.9));
+            }
+        }
+        self.refresh(true);
+    }
+
+    fn arrangement_content(&self) -> AnyView {
         let size = self.arrangement_size.get();
         let width = self.timeline_width();
         let count = self.model.borrow().project.tracks.len();
@@ -627,7 +654,6 @@ impl Daw {
         } else {
             Color::CLEAR.into()
         };
-        let resize = self.clone();
         AnyView::new(
             PointerWatch::wheel(layout, move |dx| wheel.scroll_wheel(dx))
                 .on_pointer_hover(keep_place(Area::Timeline, self.pointer.clone()))
@@ -638,29 +664,7 @@ impl Daw {
                     dropped.drop_files(&files);
                 })
                 .accepts(move |files| accepts.takes_files(files))
-                .on_targeted(move |on| over.files_over.set(on))
-                .on_geometry_change(
-                    |g| g.size(),
-                    move |size| {
-                        let old = resize.arrangement_size.get();
-                        if (old.width - size.width).abs() > 1.
-                            || (old.height - size.height).abs() > 1.
-                        {
-                            resize.arrangement_size.set(size);
-                            if resize.panel_visible.get() {
-                                let full = (resize.workspace_height() - theme::GAP).max(1.);
-                                let share = size.height / full;
-                                let resized = resize.panel_basis.replace(full) != full;
-                                // Only a moved divider is kept; until then the pane
-                                // has its first height in every window.
-                                if !resized && (share - resize.pane_split()).abs() * full > 3. {
-                                    resize.panel_fraction.set(share.clamp(0.1, 0.9));
-                                }
-                            }
-                            resize.refresh(true);
-                        }
-                    },
-                ),
+                .on_targeted(move |on| over.files_over.set(on)),
         )
     }
 }
