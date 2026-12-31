@@ -172,7 +172,7 @@
       app = scarlet-rust-toolchain.lib.buildRustPackage {
         inherit pkgs src target;
         name = "resonara-${arch}";
-        cargoHash = "sha256-kRwAUWHtPVSLgKfRwB6w+gbPfXEV5SmEzzHIHEa6u4A=";
+        cargoHash = "sha256-x3TBkymGyYNMaEDVWokKPkSN1D+aFKCCvshGIppWUls=";
         package = "resonara";
         bins = [ "resonara" ];
         postInstall = ''

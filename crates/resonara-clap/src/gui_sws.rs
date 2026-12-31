@@ -147,6 +147,10 @@ impl ElementRenderObject for ContentRender {
         UpdateResult::Updated
     }
 }
+/// The version 1 bridge carries whole logical pixels.
+fn pixel(position: f32) -> i32 {
+    position.floor() as i32
+}
 fn input(e: &Event) -> Option<Input> {
     let mut i = Input::default();
     match e {
@@ -157,8 +161,7 @@ fn input(e: &Event) -> Option<Input> {
             click_count,
         }) => {
             i.kind = 1;
-            i.x = *x;
-            i.y = *y;
+            (i.x, i.y) = (pixel(*x), pixel(*y));
             i.click_count = *click_count as u32;
         }
         Event::Mouse(MouseEvent::ButtonReleased {
@@ -168,8 +171,7 @@ fn input(e: &Event) -> Option<Input> {
             click_count,
         }) => {
             i.kind = 2;
-            i.x = *x;
-            i.y = *y;
+            (i.x, i.y) = (pixel(*x), pixel(*y));
             i.click_count = *click_count as u32;
         }
         Event::Mouse(MouseEvent::ButtonCancelled {
@@ -179,13 +181,11 @@ fn input(e: &Event) -> Option<Input> {
             ..
         }) => {
             i.kind = 7;
-            i.x = *x;
-            i.y = *y;
+            (i.x, i.y) = (pixel(*x), pixel(*y));
         }
         Event::Mouse(MouseEvent::Moved { x, y }) => {
             i.kind = 3;
-            i.x = *x;
-            i.y = *y;
+            (i.x, i.y) = (pixel(*x), pixel(*y));
         }
         Event::Keyboard(KeyEvent::Char { c }) => {
             i.kind = 6;
@@ -305,6 +305,7 @@ pub(crate) fn open(i: &Instance) -> Result<bool> {
         let opaque = info.platform_surface_is_opaque();
         let mut window = backend
             .create_window(WindowCreateRequest {
+                output_id: info.output_id,
                 app_id: info.app_id,
                 title: info.title,
                 size: info.size,
