@@ -285,8 +285,7 @@ impl Daw {
         // Plugin windows know their insert by the place of its track.
         self.close_native_editors();
         self.edit("Move track", |m| {
-            let track = m.project.tracks.remove(from);
-            m.project.tracks.insert(to, track);
+            m.project.move_track(from, to);
             m.selected = place_after_move(m.selected, from, to);
             Ok(())
         });

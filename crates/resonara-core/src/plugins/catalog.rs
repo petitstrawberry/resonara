@@ -1,7 +1,7 @@
 //! Installed libraries are indexed without executing code. Descriptor inspection
 //! happens only when the user opens/rescans the CLAP picker, on the control thread.
 use super::*;
-use std::{collections::BTreeMap, path::Path, sync::Mutex};
+use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClapChoice {

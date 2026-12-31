@@ -17,6 +17,15 @@ impl RoutingTarget {
             Self::Master => Some(&project.master_routing),
         }
     }
+    /// The place in the order of `Project::channel_routings`.
+    pub(super) fn channel(self, project: &Project) -> Option<usize> {
+        let tracks = project.tracks.len();
+        match self {
+            Self::Track(index) => (index < tracks).then_some(index),
+            Self::Bus(id) => Some(tracks + project.buses.iter().position(|bus| bus.id == id)?),
+            Self::Master => Some(tracks + project.buses.len()),
+        }
+    }
     pub(super) fn get_mut(self, project: &mut Project) -> Option<&mut ChannelRouting> {
         match self {
             Self::Track(index) => project.tracks.get_mut(index).map(|t| &mut t.routing),
@@ -35,6 +44,20 @@ pub(super) struct SendControl {
     pub(super) gain: State<f32>,
     pub(super) dragging: State<bool>,
     pub(super) focused: State<bool>,
+}
+/// How a side-chain source is listed; no two sources have the same name.
+pub(super) fn sidechain_name(
+    project: &Project,
+    source: resonara_core::SidechainSource,
+) -> Option<String> {
+    Some(match source {
+        resonara_core::SidechainSource::Track(index) => {
+            format!("{:02} {}", index + 1, project.tracks.get(index)?.name)
+        }
+        resonara_core::SidechainSource::Bus(id) => {
+            format!("Bus {} · {}", id.0, project.bus(id)?.name)
+        }
+    })
 }
 impl Channel {
     pub(super) fn new(id: u64) -> Self {
@@ -263,6 +286,7 @@ impl Daw {
             routing.inserts.push(Insert {
                 kind,
                 bypass: false,
+                sidechain: None,
             });
             Ok(())
         });

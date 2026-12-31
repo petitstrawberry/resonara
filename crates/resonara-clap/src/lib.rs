@@ -1,6 +1,6 @@
 //! Small, deliberately bounded CLAP host for trusted native plug-ins.
 //!
-//! Supported: audio effects with one stereo float32 input/output, one disconnected
+//! Supported: audio effects with one stereo float32 input/output, an optional
 //! mono/stereo sidechain and an optional disconnected note input; instruments with
 //! a note input, a stereo main output, silent audio inputs and discarded extra
 //! outputs. Both have generic inactive parameters, opaque state, an optional native
@@ -28,7 +28,7 @@ mod loader;
 mod notes;
 #[cfg(test)]
 mod notes_tests;
-pub use gui::GuiSupport;
+pub use gui::{GuiSupport, WindowChoice};
 pub use notes::{MAX_NOTE_EVENTS, NoteEvent, NoteEventKind};
 use notes::{NoteDialect, NoteQueue};
 
@@ -769,6 +769,24 @@ impl HostPlugin {
         }
         Ok(())
     }
+    /// Whether the effect has an input beside the main one.
+    pub fn has_sidechain(&self) -> bool {
+        let i = self.instance();
+        !i.descriptor.is_instrument()
+            && i.validate_ports().is_ok_and(|ports| ports.inputs.len() > 1)
+    }
+    /// Tell before the activation whether the side chain will carry a signal.
+    /// CLAP has no word for this: its plug-ins receive silence instead.
+    pub fn connect_sidechain(&mut self, connected: bool) -> Result<()> {
+        let i = self.instance();
+        i.context.check_owner()?;
+        #[cfg(target_os = "macos")]
+        if let Some(extension) = unsafe { i.extension::<au::Sidechain>(au::EXT_SIDECHAIN) } {
+            unsafe { (extension.connect)(i.plugin, connected) };
+        }
+        let _ = connected;
+        Ok(())
+    }
     pub fn activate(
         mut self,
         sample_rate: f64,
@@ -1147,6 +1165,15 @@ impl RealtimePlugin {
         }
         i.context.audio.store(0, Ordering::Relaxed);
     }
+    /// Process an effect in place while it listens to `sidechain`, which is as
+    /// long as `audio`. Effects without such an input ignore it.
+    pub fn process_with_sidechain(
+        &mut self,
+        audio: &mut [[f32; 2]],
+        sidechain: Option<&[[f32; 2]]>,
+    ) -> std::result::Result<ProcessStatus, ProcessError> {
+        self.process_block(audio, sidechain, &[])
+    }
     /// Process an effect in place.
     pub fn process(
         &mut self,
@@ -1161,6 +1188,14 @@ impl RealtimePlugin {
         audio: &mut [[f32; 2]],
         notes: &[NoteEvent],
     ) -> std::result::Result<ProcessStatus, ProcessError> {
+        self.process_block(audio, None, notes)
+    }
+    fn process_block(
+        &mut self,
+        audio: &mut [[f32; 2]],
+        sidechain: Option<&[[f32; 2]]>,
+        notes: &[NoteEvent],
+    ) -> std::result::Result<ProcessStatus, ProcessError> {
         if let Some(error) = self.failure {
             return Err(error);
         }
@@ -1169,12 +1204,16 @@ impl RealtimePlugin {
         }
         if audio.len() > self.max_frames
             || audio.iter().any(|v| !v[0].is_finite() || !v[1].is_finite())
+            || sidechain.is_some_and(|key| {
+                key.len() != audio.len()
+                    || key.iter().any(|v| !v[0].is_finite() || !v[1].is_finite())
+            })
             || !notes::valid(notes, audio.len())
             || (self.notes.is_none() && !notes.is_empty())
         {
             return Err(ProcessError::InvalidBlock);
         }
-        let result = self.process_inner(audio, notes);
+        let result = self.process_inner(audio, sidechain, notes);
         if let Err(error) = result {
             self.failure = Some(error);
         }
@@ -1183,6 +1222,7 @@ impl RealtimePlugin {
     fn process_inner(
         &mut self,
         audio: &mut [[f32; 2]],
+        sidechain: Option<&[[f32; 2]]>,
         notes: &[NoteEvent],
     ) -> std::result::Result<ProcessStatus, ProcessError> {
         let shared = &self.shared;
@@ -1196,6 +1236,19 @@ impl RealtimePlugin {
             for (index, frame) in audio.iter().enumerate() {
                 self.inputs.channels[0][index] = frame[0];
                 self.inputs.channels[1][index] = frame[1];
+            }
+            if let (Some(key), Some(port)) = (sidechain, self.inputs.buffers.get_mut(1)) {
+                port.constant_mask = 0;
+                if port.channel_count == 1 {
+                    for (to, frame) in self.inputs.channels[2].iter_mut().zip(key) {
+                        *to = (frame[0] + frame[1]) * 0.5;
+                    }
+                } else {
+                    for (index, frame) in key.iter().enumerate() {
+                        self.inputs.channels[2][index] = frame[0];
+                        self.inputs.channels[3][index] = frame[1];
+                    }
+                }
             }
         }
         let events = match &mut self.notes {

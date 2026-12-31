@@ -1,7 +1,7 @@
 //! Persistent channel routing, validated without allocating DSP or audio buffers.
 //! Structural edits are applied by preparing a new Engine outside the callback.
 use crate::{
-    ClapInsert, Project, Result,
+    ClapInsert, Project, Result, Track,
     graph::{Node, NodeId, Processor, Route, RoutingGraph},
 };
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,17 @@ pub struct Insert {
     pub kind: InsertKind,
     #[serde(default)]
     pub bypass: bool,
+    /// What the plug-in listens to beside its own channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidechain: Option<SidechainSource>,
+}
+/// A channel after its inserts and before its fader.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum SidechainSource {
+    /// The place of a track, which `Project::insert_track` and its companions
+    /// keep up to date.
+    Track(usize),
+    Bus(BusId),
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Send {
@@ -130,6 +141,99 @@ impl Project {
             .chain(self.buses.iter_mut().map(|bus| &mut bus.routing))
             .chain(std::iter::once(&mut self.master_routing))
     }
+    /// Insert a track and keep side chains with the tracks they listen to. Those
+    /// of `track` itself count the places before the insertion.
+    pub fn insert_track(&mut self, at: usize, track: Track) {
+        self.tracks.insert(at, track);
+        self.renumber_sidechains(|index| Some(index + usize::from(index >= at)));
+    }
+    /// Remove a track together with the side chains that listen to it.
+    pub fn remove_track(&mut self, at: usize) -> Track {
+        let track = self.tracks.remove(at);
+        self.renumber_sidechains(|index| match index.cmp(&at) {
+            std::cmp::Ordering::Less => Some(index),
+            std::cmp::Ordering::Equal => None,
+            std::cmp::Ordering::Greater => Some(index - 1),
+        });
+        track
+    }
+    pub fn move_track(&mut self, from: usize, to: usize) {
+        let track = self.tracks.remove(from);
+        self.tracks.insert(to, track);
+        self.renumber_sidechains(|index| {
+            Some(if index == from {
+                to
+            } else {
+                let index = index - usize::from(index > from);
+                index + usize::from(index >= to)
+            })
+        });
+    }
+    fn renumber_sidechains(&mut self, place: impl Fn(usize) -> Option<usize>) {
+        for insert in self.channel_routings_mut().flat_map(|r| &mut r.inserts) {
+            if let Some(SidechainSource::Track(index)) = insert.sidechain {
+                insert.sidechain = place(index).map(SidechainSource::Track);
+            }
+        }
+    }
+    /// The place of a source in the order of `channel_routings`.
+    fn sidechain_channel(&self, source: SidechainSource) -> Option<usize> {
+        match source {
+            SidechainSource::Track(index) => (index < self.tracks.len()).then_some(index),
+            SidechainSource::Bus(id) => {
+                Some(self.tracks.len() + self.buses.iter().position(|bus| bus.id == id)?)
+            }
+        }
+    }
+    /// The channels that each channel feeds, by any output, send or side chain,
+    /// whether it is enabled or not.
+    fn channel_edges(&self) -> Result<Vec<Vec<usize>>> {
+        let master = self.tracks.len() + self.buses.len();
+        let bus = |id| {
+            self.sidechain_channel(SidechainSource::Bus(id))
+                .ok_or_else(|| format!("Unknown bus {}", id.0))
+        };
+        let mut edges = vec![Vec::new(); master + 1];
+        for (channel, routing) in self.channel_routings().enumerate() {
+            if channel != master {
+                edges[channel].push(match routing.output {
+                    Destination::Master => master,
+                    Destination::Bus(id) => bus(id)?,
+                });
+            }
+            for send in &routing.sends {
+                edges[channel].push(bus(send.target)?);
+            }
+            for source in routing.inserts.iter().filter_map(|i| i.sidechain) {
+                let from = self
+                    .sidechain_channel(source)
+                    .ok_or("Unknown side-chain source")?;
+                edges[from].push(channel);
+            }
+        }
+        Ok(edges)
+    }
+    /// What an insert of a channel, in the order of `channel_routings`, can
+    /// listen to without feedback.
+    pub fn sidechain_choices(&self, channel: usize) -> Vec<SidechainSource> {
+        let Ok(edges) = self.channel_edges() else {
+            return vec![];
+        };
+        let mut fed = vec![false; edges.len()];
+        let mut pending = vec![channel];
+        while let Some(channel) = pending.pop() {
+            if channel < fed.len() && !std::mem::replace(&mut fed[channel], true) {
+                pending.extend(&edges[channel]);
+            }
+        }
+        (0..self.tracks.len())
+            .map(SidechainSource::Track)
+            .chain(self.buses.iter().map(|bus| SidechainSource::Bus(bus.id)))
+            .enumerate()
+            .filter(|(channel, _)| !fed[*channel])
+            .map(|(_, source)| source)
+            .collect()
+    }
     /// IDs remain stable when buses are renamed, reordered, or saved/loaded.
     pub fn add_bus(&mut self, name: impl Into<String>, kind: BusKind) -> BusId {
         let mut candidate = self
@@ -178,6 +282,11 @@ impl Project {
                 routing.output = Destination::Master;
             }
             routing.sends.retain(|send| send.target != id);
+        }
+        for insert in self.channel_routings_mut().flat_map(|r| &mut r.inserts) {
+            if insert.sidechain == Some(SidechainSource::Bus(id)) {
+                insert.sidechain = None;
+            }
         }
         true
     }
@@ -313,23 +422,13 @@ impl Project {
                 }
             }
         }
-        // All output/send choices participate, even disabled or zero-gain sends.
-        // This keeps enabling a send or raising its gain from revealing feedback.
-        let mut outgoing = vec![Vec::new(); self.buses.len()];
-        let mut indegree = vec![0usize; self.buses.len()];
-        for (index, bus) in self.buses.iter().enumerate() {
-            let output = match bus.routing.output {
-                Destination::Master => None,
-                Destination::Bus(id) => Some(id),
-            };
-            for id in output
-                .into_iter()
-                .chain(bus.routing.sends.iter().map(|send| send.target))
-            {
-                let to = ids[&id];
-                outgoing[index].push(to);
-                indegree[to] += 1;
-            }
+        // All output, send and side-chain choices participate, even disabled or
+        // zero-gain sends. This keeps enabling a send or raising its gain from
+        // revealing feedback.
+        let outgoing = self.channel_edges()?;
+        let mut indegree = vec![0usize; outgoing.len()];
+        for &to in outgoing.iter().flatten() {
+            indegree[to] += 1;
         }
         let mut ready: Vec<_> = indegree
             .iter()
@@ -346,8 +445,8 @@ impl Project {
                 }
             }
         }
-        if visited != self.buses.len() {
-            return Err("Routing cycle: bus feedback, including disabled sends and delayed feedback, is not supported".into());
+        if visited != outgoing.len() {
+            return Err("Routing cycle: feedback through outputs, sends or side chains is not supported, even when they are disabled".into());
         }
         Ok(())
     }
@@ -372,6 +471,7 @@ impl Project {
         let mut graph = RoutingGraph {
             nodes: Vec::new(),
             routes: Vec::new(),
+            sidechains: Vec::new(),
             output: NodeId(0),
         };
         // Reserve track source/fader pairs first for compatibility with the old
@@ -412,6 +512,9 @@ impl Project {
             processor: Processor::Bus,
         });
         let mut send_offset = 0;
+        // Where each channel is tapped, and which inserts listen to which channel.
+        let mut taps = Vec::new();
+        let mut listeners = Vec::new();
         for (channel, routing) in self.channel_routings().enumerate() {
             let master = channel == self.tracks.len() + self.buses.len();
             let source = if master {
@@ -429,6 +532,11 @@ impl Project {
                 }
                 let id = NodeId(graph.nodes.len() as u64);
                 insert_controls.push((id, insert_offset + slot));
+                if matches!(insert.kind, InsertKind::Clap { .. })
+                    && let Some(source) = insert.sidechain
+                {
+                    listeners.push((id, source));
+                }
                 let processor = match insert.kind {
                     InsertKind::Clap { ref plugin } => Processor::Clap {
                         plugin: plugin.clone(),
@@ -472,6 +580,7 @@ impl Project {
                 });
                 tap = id;
             }
+            taps.push(tap);
             graph.routes.push(Route {
                 from: tap,
                 to: fader,
@@ -510,6 +619,16 @@ impl Project {
             }
             send_offset += routing.sends.len();
             insert_offset += routing.inserts.len();
+        }
+        for (to, source) in listeners {
+            let from = self
+                .sidechain_channel(source)
+                .ok_or("Unknown side-chain source")?;
+            graph.sidechains.push(Route {
+                from: taps[from],
+                to,
+                gain: 1.0,
+            });
         }
         Ok((graph, insert_controls))
     }

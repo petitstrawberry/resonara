@@ -5,8 +5,9 @@
 use crate::Result;
 use resonara_clap::{HostPlugin, PluginOwner, RealtimePlugin};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Mutex;
 mod catalog;
 pub use catalog::{ClapCatalog, ClapChoice, scan_installed};
 
@@ -231,6 +232,7 @@ fn load_inactive(insert: &ClapInsert) -> Result<HostPlugin> {
     // Even an empty blob must be accepted by the effect. Never silently turn
     // a missing/corrupt saved state into a default-sounding successful export.
     host.load_state(&insert.state)?;
+    remember_sidechain(insert, &host);
     Ok(host)
 }
 
@@ -261,7 +263,25 @@ fn snapshot(host: &mut HostPlugin, library: &str) -> Result<ClapInsert> {
         parameters,
     };
     insert.validate()?;
+    remember_sidechain(&insert, host);
     Ok(insert)
+}
+
+/// Which plug-ins have a side-chain input, as far as they have been loaded.
+static SIDECHAINS: Mutex<BTreeMap<(String, String), bool>> = Mutex::new(BTreeMap::new());
+fn remember_sidechain(insert: &ClapInsert, host: &HostPlugin) {
+    SIDECHAINS.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        (insert.library.clone(), insert.plugin_id.clone()),
+        host.has_sidechain(),
+    );
+}
+/// Whether the plug-in has a side-chain input; None before it was first loaded.
+pub fn has_sidechain(insert: &ClapInsert) -> Option<bool> {
+    SIDECHAINS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(insert.library.clone(), insert.plugin_id.clone()))
+        .copied()
 }
 
 /// Inspect the bundled effect on the calling control thread, including its
@@ -318,8 +338,10 @@ pub(crate) fn activate(
     role: Role,
     sample_rate: u32,
     quantum: usize,
+    sidechain: bool,
 ) -> Result<(PluginOwner, RealtimePlugin)> {
-    let host = load_inactive(insert)?;
+    let mut host = load_inactive(insert)?;
+    host.connect_sidechain(sidechain)?;
     if host.descriptor().is_instrument() != (role == Role::Instrument) {
         return Err("CLAP plug-in cannot be used in this place".into());
     }

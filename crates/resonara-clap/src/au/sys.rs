@@ -20,6 +20,7 @@ pub const CLASS_INFO: u32 = 0;
 pub const PARAMETER_LIST: u32 = 3;
 pub const PARAMETER_INFO: u32 = 4;
 pub const STREAM_FORMAT: u32 = 8;
+pub const ELEMENT_COUNT: u32 = 11;
 pub const LATENCY: u32 = 12;
 pub const MAXIMUM_FRAMES: u32 = 14;
 pub const RENDER_CALLBACK: u32 = 23;

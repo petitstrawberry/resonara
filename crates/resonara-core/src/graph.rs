@@ -86,6 +86,8 @@ pub struct Route {
 pub struct RoutingGraph {
     pub nodes: Vec<Node>,
     pub routes: Vec<Route>,
+    /// Signals that external effects listen to beside their input.
+    pub sidechains: Vec<Route>,
     pub output: NodeId,
 }
 impl RoutingGraph {
@@ -95,6 +97,7 @@ impl RoutingGraph {
         let mut graph = Self {
             nodes: Vec::with_capacity(tracks * 2 + 1),
             routes: Vec::with_capacity(tracks * 2),
+            sidechains: vec![],
             output,
         };
         for track in 0..tracks {
@@ -180,6 +183,7 @@ pub(crate) struct BlockMixer {
 struct Input {
     slot: usize,
     gain: f32,
+    sidechain: bool,
 }
 
 /// Delays a signal by a fixed number of frames, possibly none.
@@ -469,6 +473,8 @@ pub struct CompiledGraph {
     // Field drop order matters: retire audio handles before owner-thread destroy.
     plugin_owners: Vec<PluginOwner>,
     scratch: Vec<[f32; 2]>,
+    /// The side chain of the operation at hand; empty without any.
+    key: Vec<[f32; 2]>,
     output_slot: usize,
     plan: LatencyPlan,
     compensation: Compensation,
@@ -515,7 +521,9 @@ impl CompiledGraph {
         if limits.quantum == 0 || limits.quantum > 65536 {
             return Err("Graph quantum must be between 1 and 65536 frames".into());
         }
-        if graph.nodes.len() > limits.max_nodes || graph.routes.len() > limits.max_edges {
+        if graph.nodes.len() > limits.max_nodes
+            || graph.routes.len().saturating_add(graph.sidechains.len()) > limits.max_edges
+        {
             return Err("Graph node/route budget exceeded".into());
         }
         let mut ids = BTreeMap::new();
@@ -568,7 +576,9 @@ impl CompiledGraph {
         let mut incoming = vec![Vec::new(); graph.nodes.len()];
         let mut outgoing = vec![Vec::new(); graph.nodes.len()];
         let mut indegree = vec![0usize; graph.nodes.len()];
-        for route in &graph.routes {
+        let routes = graph.routes.iter().map(|route| (route, false));
+        let sidechains = graph.sidechains.iter().map(|route| (route, true));
+        for (route, sidechain) in routes.chain(sidechains) {
             let from = *ids.get(&route.from).ok_or("Unknown route source")?;
             let to = *ids.get(&route.to).ok_or("Unknown route destination")?;
             if !route.gain.is_finite() {
@@ -580,14 +590,19 @@ impl CompiledGraph {
             ) {
                 return Err("Track sources cannot have input routes".into());
             }
-            incoming[to].push((from, route.gain));
+            if sidechain && !matches!(graph.nodes[to].processor, Processor::Clap { .. }) {
+                return Err("Only external effects have a side chain".into());
+            }
+            incoming[to].push((from, route.gain, sidechain));
             outgoing[from].push(to);
             indegree[to] += 1;
         }
         // Stable NodeId ordering also fixes floating-point summation order,
         // independent of the storage order in nodes/routes.
         for inputs in &mut incoming {
-            inputs.sort_by_key(|&(from, gain)| (graph.nodes[from].id, gain.to_bits()));
+            inputs.sort_by_key(|&(from, gain, sidechain)| {
+                (graph.nodes[from].id, gain.to_bits(), sidechain)
+            });
         }
         let mut ready = BinaryHeap::new();
         for (index, &degree) in indegree.iter().enumerate() {
@@ -622,13 +637,13 @@ impl CompiledGraph {
             if std::mem::replace(&mut reachable[index], true) {
                 continue;
             }
-            stack.extend(incoming[index].iter().map(|&(from, _)| from));
+            stack.extend(incoming[index].iter().map(|&(from, ..)| from));
         }
         order.retain(|&index| reachable[index]);
         let mut last_use = vec![0; graph.nodes.len()];
         for (position, &index) in order.iter().enumerate() {
             last_use[index] = last_use[index].max(position);
-            for &(from, _) in &incoming[index] {
+            for &(from, ..) in &incoming[index] {
                 last_use[from] = position;
             }
         }
@@ -671,7 +686,14 @@ impl CompiledGraph {
             .checked_mul(limits.quantum)
             .and_then(|frames| frames.checked_mul(std::mem::size_of::<f32>()))
             .ok_or("CLAP scratch size overflow")?;
+        let key_frames = if graph.sidechains.is_empty() {
+            0
+        } else {
+            limits.quantum
+        };
         let scratch_bytes = scratch_frames
+            .checked_add(key_frames)
+            .ok_or("Scratch size overflow")?
             .checked_mul(std::mem::size_of::<[f32; 2]>())
             .and_then(|bytes| bytes.checked_add(plugin_scratch_bytes))
             .ok_or("Scratch size overflow")?;
@@ -703,6 +725,7 @@ impl CompiledGraph {
                             Role::Effect,
                             sample_rate,
                             limits.quantum,
+                            incoming[index].iter().any(|&(.., sidechain)| sidechain),
                         ) {
                             Ok((owner, processor)) => {
                                 plugin_owners.push(owner);
@@ -720,6 +743,7 @@ impl CompiledGraph {
                             Role::Instrument,
                             sample_rate,
                             limits.quantum,
+                            false,
                         ) {
                             Ok((owner, plugin)) => {
                                 plugin_owners.push(owner);
@@ -747,9 +771,10 @@ impl CompiledGraph {
                     processor,
                     inputs: incoming[index]
                         .iter()
-                        .map(|&(from, gain)| Input {
+                        .map(|&(from, gain, sidechain)| Input {
                             slot: slots[from],
                             gain,
+                            sidechain,
                         })
                         .collect(),
                     slot: slots[index],
@@ -768,7 +793,7 @@ impl CompiledGraph {
                 .iter()
                 .zip(&operations)
                 .map(|(&index, op)| {
-                    let inputs = incoming[index].iter().map(|&(from, _)| positions[from]);
+                    let inputs = incoming[index].iter().map(|&(from, ..)| positions[from]);
                     let plugin = matches!(
                         op.processor,
                         RuntimeProcessor::Clap(_) | RuntimeProcessor::Instrument { .. }
@@ -791,6 +816,7 @@ impl CompiledGraph {
             operations,
             plugin_owners,
             scratch: vec![[0.0; 2]; scratch_frames],
+            key: vec![[0.0; 2]; key_frames],
             output_slot: slots[output],
             plan,
             info: GraphInfo {
@@ -944,6 +970,7 @@ impl CompiledGraph {
         {
             let start = op.slot * quantum;
             self.scratch[start..start + frames].fill([0.0; 2]);
+            let mut keyed = false;
             for (input, line) in op.inputs.iter().zip(&mut delays.inputs) {
                 let input_start = input.slot * quantum;
                 debug_assert_ne!(input.slot, op.slot);
@@ -958,6 +985,15 @@ impl CompiledGraph {
                 } else {
                     let (before, after) = self.scratch.split_at_mut(input_start);
                     (&mut before[start..start + frames], &after[..frames])
+                };
+                let output = if input.sidechain {
+                    let key = &mut self.key[..frames];
+                    if !std::mem::replace(&mut keyed, true) {
+                        key.fill([0.0; 2]);
+                    }
+                    key
+                } else {
+                    output
                 };
                 for (output, &sample) in output.iter_mut().zip(input_block) {
                     let sample = line.next(sample);
@@ -988,7 +1024,8 @@ impl CompiledGraph {
             }
             match &mut op.processor {
                 RuntimeProcessor::Clap(plugin) => {
-                    if plugin.process(block).is_err() {
+                    let key = keyed.then(|| &self.key[..frames]);
+                    if plugin.process_with_sidechain(block, key).is_err() {
                         // No allocation, logging, unloading, or further plug-in
                         // calls after a failed process; the Engine latches it.
                         return false;

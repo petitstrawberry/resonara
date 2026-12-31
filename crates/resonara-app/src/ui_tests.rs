@@ -908,6 +908,46 @@ fn the_stereo_output_takes_inserts_but_no_sends() {
 }
 
 #[test]
+fn a_side_chain_is_chosen_from_the_channels_that_cannot_feed_back() {
+    use resonara_core::SidechainSource;
+    let mut song = project();
+    let mut other = song.tracks[0].clone();
+    other.name = "Kick".into();
+    song.tracks.truncate(1);
+    song.tracks.push(other);
+    let s = Daw::new(song);
+    let target = RoutingTarget::Track(0);
+    s.add_insert(
+        target,
+        resonara_core::InsertKind::Clap {
+            plugin: resonara_core::ClapInsert {
+                library: "missing.clap".into(),
+                plugin_id: "org.example.missing".into(),
+                name: "Ducker".into(),
+                parameters: vec![],
+                state: vec![],
+            },
+        },
+    );
+    s.choose(0, None);
+    let mut ui = Screen::new(&s, WIDE);
+    s.insert_action(target, 0, 7);
+    ui.settle();
+    ui.click("02 Kick");
+    let source = |s: &Daw| s.model.borrow().project.tracks[0].routing.inserts[0].sidechain;
+    assert_eq!(source(&s), Some(SidechainSource::Track(1)));
+    assert!(s.dialog.get() == Dialog::None);
+    s.move_track(1, 0);
+    let listener = s.model.borrow().project.tracks[1].routing.inserts[0].sidechain;
+    assert_eq!(listener, Some(SidechainSource::Track(0)));
+    s.undo(false);
+    s.insert_action(target, 0, 7);
+    ui.settle();
+    ui.click("None");
+    assert_eq!(source(&s), None);
+}
+
+#[test]
 fn an_insert_value_sheet_is_cancelled_or_submitted() {
     let s = Daw::new(project());
     let target = RoutingTarget::Track(0);

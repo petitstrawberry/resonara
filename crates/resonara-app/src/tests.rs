@@ -93,6 +93,9 @@ impl TestAudio {
         audio.pause();
         Ok(audio)
     }
+    pub fn playback(&self) -> &resonara_core::live::Playback {
+        &self.playback
+    }
     pub fn close_editors(&self) -> Result<()> {
         self.playback.close_editors()
     }
@@ -337,6 +340,7 @@ fn playing_failed_edits_and_empty_history_leave_audio_untouched() {
             .push(resonara_core::Insert {
                 kind: resonara_core::InsertKind::Delay { frames: 0 },
                 bypass: false,
+                sidechain: None,
             });
         Ok(())
     });
@@ -3502,7 +3506,8 @@ fn routing_add_bus_budget_failure_keeps_project_and_history_clean() {
     project.tracks[0].routing.inserts = vec![
         Insert {
             kind: InsertKind::Gain { gain: 1. },
-            bypass: false
+            bypass: false,
+            sidechain: None,
         };
         4090
     ];
@@ -3851,6 +3856,7 @@ fn clap_bypass_preserves_editor_session_while_stopped_and_playing() {
             plugin: resonara_core::plugins::load_bundled_gain().unwrap(),
         },
         bypass: true,
+        sidechain: None,
     });
     let app = Daw::new(p);
     let mut audio = TestAudio::start_paused(&app.model.borrow().project).unwrap();

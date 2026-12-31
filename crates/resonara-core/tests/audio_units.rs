@@ -23,6 +23,7 @@ fn unit(id: &str) -> Insert {
     Insert {
         kind: InsertKind::Clap { plugin },
         bypass: false,
+        sidechain: None,
     }
 }
 /// One frame of sound at `AT`.
@@ -219,4 +220,49 @@ fn a_new_graph_carries_on_in_time() {
     assert_eq!(loudest(&heard).0, AT);
     assert_eq!(playback.controls.position.load(Ordering::Relaxed), 2000);
     drop(renderer);
+}
+
+/// `RESONARA_TEST_SIDECHAIN` holds the ID of a unit and the values of parameters
+/// that let it react to its side chain, such as `aufx.abcd.wxyz 3=1 7=0.5`.
+#[test]
+#[ignore = "requires an Audio Unit with a side chain, described by RESONARA_TEST_SIDECHAIN"]
+fn a_unit_reacts_to_its_side_chain() {
+    let setup = std::env::var("RESONARA_TEST_SIDECHAIN").unwrap();
+    let mut words = setup.split_whitespace();
+    let mut insert = unit(words.next().unwrap());
+    let values: Vec<_> = words
+        .map(|word| word.split_once('=').unwrap())
+        .map(|(id, value)| (id.parse().unwrap(), value.parse().unwrap()))
+        .collect();
+    let InsertKind::Clap { plugin } = &mut insert.kind else {
+        unreachable!()
+    };
+    *plugin = plugins::set_parameters(plugin, &values).unwrap();
+    assert_eq!(plugins::has_sidechain(plugin), Some(true));
+    let tone = |level: f32| {
+        let mut track = impulse("Tone", 0., vec![]);
+        let clip = &mut track.clips[0];
+        clip.frames = 48_000;
+        clip.samples = Arc::new(
+            (0..48_000)
+                .map(|i| [(i as f32 * 0.13).sin() * level; 2])
+                .collect(),
+        );
+        track
+    };
+    // The key is heard by the unit alone: a bus with no gain takes its output.
+    let level = |key: f32, connected: bool| {
+        let mut song = project(vec![tone(0.1), tone(key)]);
+        let silent = song.add_bus("Silent", BusKind::Aux);
+        song.bus_mut(silent).unwrap().gain = 0.;
+        song.tracks[1].routing.output = Destination::Bus(silent);
+        let mut insert = insert.clone();
+        insert.sidechain = connected.then_some(SidechainSource::Track(1));
+        song.tracks[0].routing.inserts = vec![insert];
+        let name = format!("side-{key}-{connected}");
+        loudest(&export(&song, &name)[24_000..]).1
+    };
+    let (loud, quiet, alone) = (level(0.9, true), level(0., true), level(0.9, false));
+    println!("loud {loud} quiet {quiet} unconnected {alone}");
+    assert!((loud - quiet).abs() > 0.01);
 }

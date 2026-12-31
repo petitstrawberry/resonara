@@ -78,7 +78,7 @@ impl Daw {
             let at = after.map_or(m.project.tracks.len(), |i| {
                 (i + 1).min(m.project.tracks.len())
             });
-            m.project.tracks.insert(
+            m.project.insert_track(
                 at,
                 resonara_core::Track {
                     name: format!("Audio track {}", m.project.tracks.len() + 1),

@@ -205,6 +205,7 @@ fn master_meter_includes_actual_pre_post_send_return_output_not_dry_track_peaks(
                 processor: Processor::Bus,
             },
         ],
+        sidechains: vec![],
         routes: [
             (1, 2, 1.0),
             (1, 3, 0.5),

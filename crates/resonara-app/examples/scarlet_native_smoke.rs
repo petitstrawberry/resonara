@@ -71,6 +71,7 @@ fn clap_smoke(directory: &Path, play: bool) -> Result<()> {
     project.tracks[0].routing.inserts.push(Insert {
         kind: InsertKind::Clap { plugin: wet },
         bypass: false,
+        sidechain: None,
     });
     let (wet_output, tail_energy) = render(&project)?;
     if tail_energy < 0.00001 {

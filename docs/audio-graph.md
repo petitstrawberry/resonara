@@ -170,6 +170,11 @@ separate latched audio-fault behavior below still stops playback.
   timeline for experiments, but automatic tail handling is not implemented
 - `Project::master_routing` holds the inserts of the stereo output. They follow
   the sum of all channels and precede the master fader and the metronome
+- An insert can listen to a track or a bus (`Insert::sidechain`). The tap follows
+  the inserts of the source and precedes its fader; a muted track is silent there
+  as well. Side chains count as routes in the check for feedback, and as inputs
+  in the latency compensation. Inserting, removing and moving tracks through
+  `Project` keeps them with their source
 - Plug-in latency is compensated: an input that would arrive early is delayed
   until the latest one, and the way past a bypassed insert is as late as the
   insert. `GraphInfo::latency` is what remains at the output. The delays count
@@ -180,7 +185,7 @@ separate latched audio-fault behavior below still stops playback.
 - A plug-in that announces another latency while it is active gets new delays
   through the same mailbox, with its instance and window untouched. The sound
   drops out for as long as the new latency lasts
-- No recording, sidechain policy,
+- No recording,
   sample-accurate automation or feedback SCC execution is claimed. These require separate session/API/lifecycle work
 - Finite gains can still overflow floating-point audio. If a final sample is
   nonfinite, the engine silences it and subsequent output, latches a fault, sets

@@ -31,6 +31,7 @@ fn main() -> Result<()> {
         let mut graph = RoutingGraph {
             nodes: vec![],
             routes: vec![],
+            sidechains: vec![],
             output: NodeId(master),
         };
         for track in 0..tracks {

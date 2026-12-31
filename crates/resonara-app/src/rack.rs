@@ -97,7 +97,36 @@ impl Daw {
         }
     }
 
-    fn insert_actions_menu(&self, target: RoutingTarget, slot: usize, bypassed: bool) -> Menu {
+    /// What an insert listens to beside its channel.
+    fn sidechain_menu(&self, target: RoutingTarget, slot: usize) -> Menu {
+        let current = target
+            .get(&self.model.borrow().project)
+            .and_then(|routing| routing.inserts.get(slot))
+            .and_then(|insert| insert.sidechain);
+        let choose = |source| {
+            let s = self.clone();
+            move || s.set_sidechain(target, slot, source)
+        };
+        let mut items = vec![
+            MenuItemContent::new("Side chain").enabled(false),
+            item("None", choose(None)).checked(current.is_none()),
+            MenuItemContent::separator(),
+        ];
+        for (source, name) in self.sidechain_choices(target) {
+            items.push(item(&name, choose(Some(source))).checked(current == Some(source)));
+        }
+        Menu::new(items).width(230.)
+    }
+
+    fn insert_actions_menu(
+        &self,
+        target: RoutingTarget,
+        slot: usize,
+        insert: &resonara_core::Insert,
+    ) -> Menu {
+        let bypassed = insert.bypass;
+        let listens = matches!(&insert.kind, InsertKind::Clap { plugin }
+            if resonara_core::plugins::has_sidechain(plugin) != Some(false));
         let action = |n: usize| {
             let s = self.clone();
             move || s.insert_action(target, slot, n)
@@ -107,6 +136,7 @@ impl Daw {
             item(if bypassed { "Enable" } else { "Bypass" }, action(1)),
             item("Move earlier", action(2)),
             item("Move later", action(3)),
+            item("Side chain…", action(7)).enabled(listens),
             item("Generic parameters…", action(6)),
             MenuItemContent::separator(),
             item("Remove", action(4)),
@@ -290,6 +320,7 @@ impl Daw {
 
     fn strip_insert(
         &self,
+        project: &Project,
         target: RoutingTarget,
         channel: &str,
         slot: usize,
@@ -297,6 +328,14 @@ impl Daw {
     ) -> AnyView {
         let name = Self::insert_name(&insert.kind);
         let (open, moved, power) = (self.clone(), self.clone(), self.clone());
+        let sidechain = self.clone();
+        let mut help = format!("{name} · click to open, right-click for more");
+        if let Some(source) = insert
+            .sidechain
+            .and_then(|source| routing::sidechain_name(project, source))
+        {
+            help.push_str(&format!(" · side chain: {source}"));
+        }
         AnyView::new(
             Self::strip_switched(
                 &name,
@@ -307,8 +346,12 @@ impl Daw {
                 move || open.open_insert_editor(target, slot),
                 format!("Insert {} of {channel}", slot + 1),
             )
-            .help(format!("{name} · click to open, right-click for more"))
-            .context_menu(self.insert_actions_menu(target, slot, insert.bypass))
+            .help(help)
+            .context_menu(self.insert_actions_menu(target, slot, insert))
+            .popover(
+                self.shows(Dialog::SidechainPicker(target, slot)),
+                move || sidechain.sidechain_menu(target, slot),
+            )
             .draggable(InsertDrag(target, slot))
             .drop_destination(move |insert: InsertDrag, _| {
                 moved.move_insert_to(target, insert.1, slot)
@@ -402,7 +445,9 @@ impl Daw {
         let name = |text, empty| if empty { text } else { "" };
         let mut first: Vec<Box<dyn View>> = vec![];
         for (slot, insert) in routing.inserts.iter().enumerate() {
-            first.push(Box::new(self.strip_insert(target, channel, slot, insert)));
+            first.push(Box::new(
+                self.strip_insert(project, target, channel, slot, insert),
+            ));
         }
         let (add, menu) = (self.clone(), self.clone());
         first.push(Box::new(self.strip_add(

@@ -96,6 +96,7 @@ enum Dialog {
     ClapEditor(RoutingTarget, usize),
     ClapPicker(RoutingTarget),
     SendPicker(RoutingTarget, Option<usize>),
+    SidechainPicker(RoutingTarget, usize),
     SendActions(RoutingTarget, usize),
     SendLevel(RoutingTarget, usize),
 }
@@ -1196,7 +1197,7 @@ impl Daw {
                 .ok_or("Select a track")?
                 .clone();
             t.name.push_str(" copy");
-            m.project.tracks.insert(m.selected + 1, t);
+            m.project.insert_track(m.selected + 1, t);
             m.selected += 1;
             m.clip = None;
             Ok(())
@@ -1231,7 +1232,7 @@ impl Daw {
                         );
                     }
                 } else {
-                    m.project.tracks.remove(m.selected);
+                    m.project.remove_track(m.selected);
                     m.selected = m.selected.min(m.project.tracks.len().saturating_sub(1));
                     m.clip = None;
                 }
@@ -2453,6 +2454,7 @@ fn smoke() -> Result<()> {
         p.tracks[0].routing.inserts.push(resonara_core::Insert {
             kind: resonara_core::InsertKind::Gain { gain: 0.5 },
             bypass: false,
+            sidechain: None,
         });
     }
     p.split(0, 48000)?;
@@ -2464,6 +2466,7 @@ fn smoke() -> Result<()> {
         p.tracks[0].routing.inserts.push(Insert {
             kind: InsertKind::OnePole { coefficient: 0.5 },
             bypass: false,
+            sidechain: None,
         });
         p.tracks[0].routing.sends.push(Send {
             target: aux,
@@ -2475,11 +2478,13 @@ fn smoke() -> Result<()> {
         p.bus_mut(aux).unwrap().routing.inserts.push(Insert {
             kind: InsertKind::Delay { frames: 4800 },
             bypass: false,
+            sidechain: None,
         });
         p.bus_mut(aux).unwrap().routing.output = Destination::Bus(group);
         p.bus_mut(group).unwrap().routing.inserts.push(Insert {
             kind: InsertKind::Gain { gain: 0.8 },
             bypass: false,
+            sidechain: None,
         });
     }
     let clap_id = std::env::var("RESONARA_SMOKE_CLAP_ID").ok();
@@ -2500,6 +2505,7 @@ fn smoke() -> Result<()> {
         p.tracks[0].routing.inserts.push(resonara_core::Insert {
             kind: resonara_core::InsertKind::Clap { plugin },
             bypass: false,
+            sidechain: None,
         });
     }
     p.save(&dir.join("smoke.resonara.json"))?;
@@ -2529,6 +2535,7 @@ fn smoke() -> Result<()> {
                 _ => p.tracks[0].routing.inserts.push(resonara_core::Insert {
                     kind: resonara_core::InsertKind::Gain { gain: 0.8 },
                     bypass: false,
+                    sidechain: None,
                 }),
             }
             let position = transport.load(Ordering::Relaxed);

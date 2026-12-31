@@ -112,6 +112,7 @@ fn direct_graph() -> RoutingGraph {
             node(2, Processor::Bus),
         ],
         routes: vec![route(1, 2, 1.)],
+        sidechains: vec![],
         output: NodeId(2),
     }
 }
@@ -143,6 +144,7 @@ fn diamond_sums_both_paths_but_processes_each_node_once_per_quantum() {
             route(2, 4, 1.),
             route(1, 2, 1.),
         ],
+        sidechains: vec![],
         output: NodeId(4),
     };
     let mut e = engine(&p, &graph, 7);
@@ -175,6 +177,7 @@ fn shared_stateful_processor_advances_once_before_fanout() {
             route(3, 5, 1.),
             route(4, 5, 1.),
         ],
+        sidechains: vec![],
         output: NodeId(5),
     };
     let mut e = engine(&p, &graph, 7);
@@ -203,6 +206,7 @@ fn deep_layered_fanout_work_is_linear_in_nodes_and_edges() {
     let mut graph = RoutingGraph {
         nodes: vec![node(0, Processor::TrackSource { track: 0 })],
         routes: vec![],
+        sidechains: vec![],
         output: NodeId(1 + WIDTH * LAYERS),
     };
     let mut previous = vec![0];
@@ -248,6 +252,7 @@ fn stateful_graph() -> RoutingGraph {
             route(4, 5, 1.),
             route(1, 5, 0.25),
         ],
+        sidechains: vec![],
         output: NodeId(5),
     }
 }
@@ -307,6 +312,7 @@ fn delay_preserves_independent_stereo_state_across_quantum_boundaries() {
             node(2, Processor::Delay { frames: 11 }),
         ],
         routes: vec![route(1, 2, 1.)],
+        sidechains: vec![],
         output: NodeId(2),
     };
     let mut e = engine(&p, &graph, 5);
@@ -364,6 +370,7 @@ fn declaration_order_does_not_change_floating_point_accumulation() {
             route(3, 5, 1.),
             route(4, 5, 1.),
         ],
+        sidechains: vec![],
         output: NodeId(5),
     };
     let expected = render(&mut engine(&p, &graph, 8), 32);
@@ -388,6 +395,7 @@ fn pre_and_post_fader_sends_honor_live_gain_pan_mute_solo_and_master() {
             node(3, Processor::Bus),
         ],
         routes: vec![route(1, 2, 1.), route(1, 3, 0.5), route(2, 3, 1.)],
+        sidechains: vec![],
         output: NodeId(3),
     };
     let controls = Arc::new(Controls::new(&p));
@@ -421,6 +429,7 @@ fn intermediates_are_unclipped_and_signed_route_gain_preserves_polarity() {
             node(3, Processor::Bus),
         ],
         routes: vec![route(1, 2, 1.), route(2, 3, -0.125)],
+        sidechains: vec![],
         output: NodeId(3),
     };
     assert_eq!(
@@ -440,6 +449,7 @@ fn compilation_rejects_cycles_even_when_disconnected_from_output() {
         RoutingGraph {
             nodes: vec![node(1, Processor::Bus)],
             routes: vec![route(1, 1, 1.)],
+            sidechains: vec![],
             output: NodeId(1),
         },
         limits(8),
@@ -448,6 +458,7 @@ fn compilation_rejects_cycles_even_when_disconnected_from_output() {
         RoutingGraph {
             nodes: vec![node(1, Processor::Bus), node(2, Processor::Bus)],
             routes: vec![route(1, 2, 1.), route(2, 1, 1.)],
+            sidechains: vec![],
             output: NodeId(2),
         },
         limits(8),
@@ -599,6 +610,7 @@ fn live_graph_swap_and_retirement_neither_allocate_nor_deallocate_in_callback() 
                 gain: if i % 2 == 0 { 0.5 } else { 2. },
             },
             bypass: false,
+            sidechain: None,
         }];
         playback.update(&p).unwrap();
         ALLOCS.with(|count| count.set(0));
@@ -622,6 +634,7 @@ fn persistent_routing_bus_controls_and_sends_do_not_allocate_in_callbacks() {
     p.tracks[0].routing.inserts = vec![Insert {
         kind: InsertKind::OnePole { coefficient: 0.75 },
         bypass: false,
+        sidechain: None,
     }];
     p.tracks[0].routing.sends = vec![
         Send {
@@ -646,6 +659,7 @@ fn persistent_routing_bus_controls_and_sends_do_not_allocate_in_callbacks() {
     p.bus_mut(a).unwrap().routing.inserts = vec![Insert {
         kind: InsertKind::Delay { frames: 19 },
         bypass: false,
+        sidechain: None,
     }];
     p.bus_mut(a).unwrap().routing.output = Destination::Bus(b);
     p.bus_mut(a).unwrap().routing.sends.push(Send {

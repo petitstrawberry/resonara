@@ -14,13 +14,15 @@ pub mod pitch;
 pub mod plugins;
 pub use notes::{Instrument, LiveKeys, Note, NoteRegion};
 pub use plugins::{ClapInsert, ClapParameter};
-pub use resonara_clap::PluginOwner;
+pub use resonara_clap::{PluginOwner, WindowChoice};
 pub mod cycle;
 pub use cycle::{Cycle, CycleControl};
 pub mod regions;
 pub use regions::{RegionCopy, RegionId};
 pub mod routing;
-pub use routing::{Bus, BusId, BusKind, ChannelRouting, Destination, Insert, InsertKind, Send};
+pub use routing::{
+    Bus, BusId, BusKind, ChannelRouting, Destination, Insert, InsertKind, Send, SidechainSource,
+};
 mod region_edit;
 pub use region_edit::ClipEdit;
 mod metronome;

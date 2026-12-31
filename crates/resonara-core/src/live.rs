@@ -1,6 +1,7 @@
 //! Control-thread preparation and bounded, lock-free audio graph handoff.
 use crate::graph::{Compensation, LatencyPlan};
 use crate::{Controls, Engine, OutputSample, PluginOwner, Project, RegionSources, Result};
+use resonara_clap::WindowChoice;
 use std::{
     collections::HashMap,
     marker::PhantomData,
@@ -347,6 +348,47 @@ impl Playback {
             None => Ok(false),
         }
     }
+    fn owner(&self, slot: PluginSlot) -> Option<&PluginOwner> {
+        let owners = self.owners.get(&self.current)?;
+        owners
+            .iter()
+            .find(|(index, _)| *index == slot)
+            .map(|(_, owner)| owner)
+    }
+    /// Show the host's controls in the window of a plug-in: its bypass and the
+    /// names of the side-chain sources, of which one is selected.
+    pub fn offer_controls(
+        &self,
+        slot: PluginSlot,
+        bypassed: bool,
+        sources: &[String],
+        selected: usize,
+    ) {
+        if let Some(owner) = self.owner(slot) {
+            owner.offer_controls(bypassed, sources, selected);
+        }
+    }
+    /// A choice that was made in a window since the last call. The windows show
+    /// what is bypassed now.
+    pub fn take_choice(&self) -> Option<(PluginSlot, WindowChoice)> {
+        let owners = self.owners.get(&self.current)?;
+        for (slot, owner) in owners {
+            if let Some(choice) = owner.take_choice() {
+                return Some((*slot, choice));
+            }
+            if let PluginSlot::Insert(index) = slot
+                && let Some(bypass) = self.controls.insert_bypasses.get(*index)
+            {
+                owner.show_bypass(bypass.load(Ordering::Relaxed));
+            }
+        }
+        None
+    }
+    pub fn place_editor(&self, slot: PluginSlot, place: (f64, f64)) {
+        if let Some(owner) = self.owner(slot) {
+            owner.place_editor(place);
+        }
+    }
     pub fn has_open_editors(&self) -> Result<bool> {
         for owners in self.owners.values() {
             for (_, owner) in owners {
@@ -519,7 +561,7 @@ fn same_routing(a: &crate::ChannelRouting, b: &crate::ChannelRouting) -> bool {
         && a.inserts
             .iter()
             .zip(&b.inserts)
-            .all(|(a, b)| a.kind == b.kind)
+            .all(|(a, b)| a.kind == b.kind && a.sidechain == b.sidechain)
         && a.sends.len() == b.sends.len()
         && a.sends.iter().zip(&b.sends).all(|(a, b)| {
             a.target == b.target && a.pre_fader == b.pre_fader && a.enabled == b.enabled
@@ -539,6 +581,7 @@ mod tests {
         project.tracks[0].routing.inserts.push(crate::Insert {
             kind: crate::InsertKind::Clap { plugin },
             bypass: false,
+            sidechain: None,
         });
         let (mut playback, mut renderer) = Playback::new(&project, 48_000, 0, false).unwrap();
         let generation = playback.current;
@@ -603,6 +646,7 @@ mod tests {
         project.tracks[0].routing.inserts.push(crate::Insert {
             kind: crate::InsertKind::Clap { plugin },
             bypass: false,
+            sidechain: None,
         });
         let (mut playback, mut renderer) = Playback::new(&project, 48_000, 0, false).unwrap();
         let late = playback.latencies[0];

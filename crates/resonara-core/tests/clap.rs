@@ -97,6 +97,7 @@ fn project(plugin: ClapInsert, bypass: bool) -> Project {
                 inserts: vec![Insert {
                     kind: InsertKind::Clap { plugin },
                     bypass,
+                    sidechain: None,
                 }],
                 ..Default::default()
             },
@@ -338,7 +339,8 @@ fn clap_storage_and_parameter_metadata_are_bounded_even_when_bypassed() {
     p.tracks[0].routing.inserts = vec![
         Insert {
             kind: InsertKind::Clap { plugin },
-            bypass: true
+            bypass: true,
+            sidechain: None,
         };
         17
     ];
@@ -371,6 +373,7 @@ fn live_clap_bypass_parameter_and_removal_keep_transport_and_retire_off_callback
                 plugin: saved_gain(gain),
             },
             bypass,
+            sidechain: None,
         };
         playback.update(&p).unwrap();
         ALLOCS.with(|n| n.set(0));

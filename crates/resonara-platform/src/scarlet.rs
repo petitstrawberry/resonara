@@ -153,6 +153,9 @@ impl Audio {
         );
         true
     }
+    pub fn playback(&self) -> &resonara_core::live::Playback {
+        &self.playback
+    }
     pub fn close_editors(&self) -> Result<()> {
         self.playback.close_editors()
     }

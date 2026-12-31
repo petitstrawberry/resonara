@@ -43,6 +43,9 @@ impl Audio {
         self.controls.position.store(start, Ordering::Relaxed);
         true
     }
+    pub fn playback(&self) -> &resonara_core::live::Playback {
+        &self.playback
+    }
     pub fn close_editors(&self) -> Result<()> {
         self.playback.close_editors()
     }

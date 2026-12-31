@@ -166,6 +166,7 @@ impl HostPlugin {
 #[derive(Clone, Copy)]
 struct Block {
     input: [*const f32; 2],
+    sidechain: [*const f32; 2],
     start: f64,
     frames: u32,
 }
@@ -179,6 +180,9 @@ struct Adapter {
     component: Component,
     unit: Cell<Unit>,
     initialized: Cell<bool>,
+    /// Whether there is a second input, and whether it carries a signal.
+    sidechain: Cell<bool>,
+    connected: Cell<bool>,
     parameters: UnsafeCell<Vec<Described>>,
     listener: Cell<*mut c_void>,
     /// Of the last activation.
@@ -258,6 +262,8 @@ unsafe extern "C" fn create(
         component,
         unit: Cell::new(ptr::null_mut()),
         initialized: Cell::new(false),
+        sidechain: Cell::new(false),
+        connected: Cell::new(false),
         parameters: UnsafeCell::new(Vec::new()),
         listener: Cell::new(ptr::null_mut()),
         rate: Cell::new(48000.),
@@ -293,12 +299,15 @@ impl Adapter {
         }
     }
     fn set<T>(&self, id: u32, scope: u32, from: &T) -> Status {
+        self.set_at(id, scope, 0, from)
+    }
+    fn set_at<T>(&self, id: u32, scope: u32, element: u32, from: &T) -> Status {
         unsafe {
             AudioUnitSetProperty(
                 self.unit.get(),
                 id,
                 scope,
-                0,
+                element,
                 (from as *const T).cast(),
                 size_of::<T>() as u32,
             )
@@ -308,6 +317,7 @@ impl Adapter {
         let format = StreamFormat::stereo(rate);
         check(self.set(STREAM_FORMAT, INPUT, &format))
             && check(self.set(STREAM_FORMAT, OUTPUT, &format))
+            && (!self.connected.get() || check(self.set_at(STREAM_FORMAT, INPUT, 1, &format)))
     }
     fn parameters(&self) -> &[Described] {
         // Written by `init` alone, before anything reads it.
@@ -494,6 +504,13 @@ unsafe extern "C" fn init(plugin: *const clap_plugin) -> bool {
     if !this.set_format(48000.) {
         return false;
     }
+    let mut inputs = 0u32;
+    let format = StreamFormat::stereo(48000.);
+    this.sidechain.set(
+        this.get(ELEMENT_COUNT, INPUT, 0, &mut inputs) == 0
+            && inputs > 1
+            && this.set_at(STREAM_FORMAT, INPUT, 1, &format) == 0,
+    );
     this.read_parameters();
     this.listen();
     true
@@ -529,6 +546,7 @@ unsafe extern "C" fn activate(plugin: *const clap_plugin, rate: f64, _: u32, fra
     if !this.set_format(rate)
         || !check(this.set(MAXIMUM_FRAMES, GLOBAL, &frames))
         || !check(this.set(RENDER_CALLBACK, INPUT, &callback))
+        || (this.connected.get() && !check(this.set_at(RENDER_CALLBACK, INPUT, 1, &callback)))
         || !check(unsafe { AudioUnitInitialize(this.unit.get()) })
     {
         return false;
@@ -563,8 +581,13 @@ unsafe extern "C" fn supply_input(
     buffers: *mut StereoBuffers,
 ) -> Status {
     let this = unsafe { &*context.cast::<Adapter>() };
-    let (Some(block), 0) = (this.block.get(), bus) else {
+    let Some(block) = this.block.get() else {
         return NO_CONNECTION;
+    };
+    let input = match bus {
+        0 => block.input,
+        1 if this.connected.get() => block.sidechain,
+        _ => return NO_CONNECTION,
     };
     // A unit may ask for a block in parts.
     let offset = match unsafe { time.as_ref() } {
@@ -577,7 +600,7 @@ unsafe extern "C" fn supply_input(
     unsafe {
         let count = ((*buffers).count as usize).min(2);
         let list = (&raw mut (*buffers).buffers).cast::<Buffer>();
-        for (channel, input) in block.input.iter().enumerate().take(count) {
+        for (channel, input) in input.iter().enumerate().take(count) {
             let buffer = &mut *list.add(channel);
             let from = input.add(offset as usize);
             if buffer.data.is_null() {
@@ -603,17 +626,24 @@ unsafe extern "C" fn process(
     let process = unsafe { &*process };
     unsafe { this.apply(process.in_events) };
     let frames = process.frames_count;
-    let (input, output) = unsafe {
+    let (input, sidechain, output) = unsafe {
         let input = (*process.audio_inputs).data32;
+        let sidechain = if process.audio_inputs_count > 1 {
+            (*process.audio_inputs.add(1)).data32
+        } else {
+            input
+        };
         let output = (*process.audio_outputs).data32;
         (
             [(*input).cast_const(), (*input.add(1)).cast_const()],
+            [(*sidechain).cast_const(), (*sidechain.add(1)).cast_const()],
             [*output, *output.add(1)],
         )
     };
     let start = this.time.get();
     this.block.set(Some(Block {
         input,
+        sidechain,
         start,
         frames,
     }));
@@ -662,6 +692,8 @@ unsafe extern "C" fn get_extension(_: *const clap_plugin, id: *const c_char) -> 
         (&STATE as *const clap_plugin_state).cast()
     } else if id == CLAP_EXT_LATENCY {
         (&LATENCIES as *const clap_plugin_latency).cast()
+    } else if id == EXT_SIDECHAIN {
+        (&SIDECHAIN as *const Sidechain).cast()
     } else if id == CLAP_EXT_GUI {
         gui::extension()
     } else if id == CLAP_EXT_TIMER_SUPPORT {
@@ -671,26 +703,45 @@ unsafe extern "C" fn get_extension(_: *const clap_plugin, id: *const c_char) -> 
     }
 }
 
+/// A unit distinguishes an unconnected input from a silent one.
+pub(super) const EXT_SIDECHAIN: &CStr = c"org.resonara.sidechain";
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(super) struct Sidechain {
+    /// Before the activation.
+    pub connect: unsafe extern "C" fn(*const clap_plugin, bool),
+}
+static SIDECHAIN: Sidechain = Sidechain { connect };
+unsafe extern "C" fn connect(plugin: *const clap_plugin, connected: bool) {
+    let this = unsafe { adapter(plugin) };
+    this.connected.set(connected && this.sidechain.get());
+}
+
 static PORTS: clap_plugin_audio_ports = clap_plugin_audio_ports {
     count: Some(port_count),
     get: Some(port),
 };
-unsafe extern "C" fn port_count(_: *const clap_plugin, _: bool) -> u32 {
-    1
+unsafe extern "C" fn port_count(plugin: *const clap_plugin, input: bool) -> u32 {
+    1 + u32::from(input && unsafe { adapter(plugin) }.sidechain.get())
 }
 unsafe extern "C" fn port(
-    _: *const clap_plugin,
+    plugin: *const clap_plugin,
     index: u32,
-    _: bool,
+    input: bool,
     info: *mut clap_audio_port_info,
 ) -> bool {
-    if index != 0 {
+    if index >= unsafe { port_count(plugin, input) } {
         return false;
     }
     let info = unsafe { &mut *info };
-    info.id = 0;
-    write_text(&mut info.name, "Main");
-    info.flags = CLAP_AUDIO_PORT_IS_MAIN;
+    info.id = index;
+    if index == 0 {
+        write_text(&mut info.name, "Main");
+        info.flags = CLAP_AUDIO_PORT_IS_MAIN;
+    } else {
+        write_text(&mut info.name, "Side chain");
+        info.flags = 0;
+    }
     info.channel_count = 2;
     info.port_type = CLAP_PORT_STEREO.as_ptr();
     info.in_place_pair = CLAP_INVALID_ID;
