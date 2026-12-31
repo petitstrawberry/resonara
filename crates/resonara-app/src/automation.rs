@@ -755,7 +755,7 @@ impl Daw {
         );
         AnyView::new(
             row! {
-                lit::lit_text("Read", on, SystemColor::Green, move || {
+                lit::tinted_text("Read", on, SystemColor::Green, move || {
                     if drawn {
                         read.edit("Switch automation", |m| {
                             let curve = m.project.tracks[index].curve_mut(target).ok_or(GONE)?;

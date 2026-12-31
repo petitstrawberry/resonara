@@ -103,7 +103,7 @@ impl Daw {
                     snap.snap.set(!snap.snap.get())
                 })
                 .help("Snap to the grid of the display: notes and bars, 100 ms or one sample"),
-                lit::lit_text(
+                lit::tinted_text(
                     "Automation",
                     self.automation_shown.get(),
                     SystemColor::Green,
