@@ -498,7 +498,7 @@ impl Daw {
             }
         }
     }
-    fn editor_zoom_at(&self, factor: f64, x: f32) {
+    pub(super) fn editor_zoom_at(&self, factor: f64, x: f32) {
         let Some((_, _, clip, _, _)) = self.editor_selected() else {
             return;
         };
@@ -509,7 +509,7 @@ impl Daw {
         e.set_view(at - span * ratio, span, clip.frames);
         self.editor_redraw();
     }
-    fn editor_amplitude(&self, factor: f32) {
+    pub(super) fn editor_amplitude(&self, factor: f32) {
         let e = &self.region_editor;
         e.amplitude
             .set((e.amplitude.get() * factor).clamp(0.25, 16.));
@@ -798,13 +798,17 @@ impl Daw {
                 ..
             }) => {
                 if e.modifiers.get().control || e.modifiers.get().super_key {
-                    self.editor_zoom_at(2f64.powf(*delta_y as f64 / 240.), *x as f32);
+                    self.editor_zoom_at(2f64.powf(-*delta_y as f64 / 240.), *x as f32);
                 } else if e.modifiers.get().alt {
                     self.editor_amplitude(2f32.powf(*delta_y as f32 / 240.));
                 } else {
-                    let delta = if *delta_x != 0. { *delta_x } else { *delta_y };
-                    // Native deltas are already normalized to the user's scroll direction.
-                    self.editor_scroll(delta as f64 / 480.);
+                    // The waveform follows the fingers, as the timeline does.
+                    let delta = if delta_x.abs() >= delta_y.abs() {
+                        *delta_x
+                    } else {
+                        *delta_y
+                    };
+                    self.editor_scroll(-delta as f64 / e.waveform_size().width as f64);
                 }
                 true
             }
@@ -1285,6 +1289,9 @@ impl Daw {
             .focusable(e.focused.clone())
             .on_key(move |event| key.editor_key(event))
             .accessibility_label("Waveform");
+        let waveform = waveform
+            .frame(size.width, size.height)
+            .on_pointer_hover(keep_place(Area::Waveform, self.pointer.clone()));
         let readout = if e.sample_units.get() {
             if range.is_empty() {
                 format!("{} smp", selection.head)

@@ -50,6 +50,8 @@ fn constant(value: f32, start: u64, frames: usize) -> Track {
         mute: false,
         solo: false,
         routing: resonara_core::ChannelRouting::default(),
+        instrument: None,
+        automation: vec![],
     }
 }
 fn project() -> Project {
@@ -331,6 +333,8 @@ fn compiled_default_matches_independent_flat_mixer_at_multiple_rates() {
             mute: index == 0,
             solo: false,
             routing: resonara_core::ChannelRouting::default(),
+            instrument: None,
+            automation: vec![],
         });
     }
     for solo_enabled in [false, true] {
@@ -387,4 +391,99 @@ fn compiled_default_matches_independent_flat_mixer_at_multiple_rates() {
             }
         }
     }
+}
+/// A track whose samples tell their position.
+fn counting(frames: usize) -> Project {
+    let mut track = constant(0., 0, frames);
+    track.clips[0].samples = Arc::new((0..frames).map(|i| [i as f32 / 1000.; 2]).collect());
+    Project {
+        tracks: vec![track],
+        ..Project::default()
+    }
+}
+fn cycle(start: u64, end: u64) -> Option<Cycle> {
+    Some(Cycle {
+        start,
+        end,
+        enabled: true,
+    })
+}
+fn heard(e: &mut Engine, frames: usize) -> Vec<i32> {
+    let mut out = vec![0f32; frames * 2];
+    GUARD.with(|g| g.set(true));
+    e.render(&mut out, 2);
+    GUARD.with(|g| g.set(false));
+    out.chunks(2)
+        .map(|f| (f[0] * 1000.).round() as i32)
+        .collect()
+}
+#[test]
+fn a_loop_repeats_on_the_exact_frame_whatever_the_block_size() {
+    let p = counting(900);
+    let expected: Vec<i32> = (0..700)
+        .map(|i| if i < 450 { i } else { 150 + (i - 450) % 300 })
+        .collect();
+    for block in [1, 7, 128, 700] {
+        let c = Arc::new(Controls::new(&p));
+        c.cycle.set(cycle(150, 450));
+        let mut e = Engine::new(&p, c.clone(), 48000, 0);
+        ALLOCS.with(|a| a.set(0));
+        let mut out = vec![];
+        while out.len() < expected.len() {
+            let frames = block.min(expected.len() - out.len());
+            out.extend(heard(&mut e, frames));
+        }
+        assert_eq!(out, expected, "block {block}");
+        assert_eq!(ALLOCS.with(Cell::get), 0);
+        assert_eq!(c.position.load(Ordering::Relaxed), 400);
+    }
+}
+#[test]
+fn playback_behind_a_loop_goes_on_and_a_switched_off_loop_ends() {
+    let p = counting(900);
+    let c = Arc::new(Controls::new(&p));
+    c.cycle.set(cycle(100, 200));
+    let mut e = Engine::new(&p, c.clone(), 48000, 500);
+    assert_eq!(heard(&mut e, 300)[299], 799);
+    Engine::request_seek(&c, 150);
+    assert_eq!(heard(&mut e, 60)[59], 109);
+    c.cycle.set(None);
+    heard(&mut e, 900);
+    assert!(!c.playing.load(Ordering::Relaxed));
+}
+#[test]
+fn a_loop_can_reach_past_the_last_region() {
+    let p = counting(100);
+    let c = Arc::new(Controls::new(&p));
+    c.cycle.set(cycle(50, 200));
+    let mut e = Engine::new(&p, c.clone(), 48000, 0);
+    let out = heard(&mut e, 250);
+    assert_eq!((out[99], out[100], out[199], out[200]), (99, 0, 0, 50));
+    assert!(c.playing.load(Ordering::Relaxed));
+}
+#[test]
+fn live_edits_change_the_loop_and_exports_play_once() {
+    let mut p = counting(900);
+    let (mut playback, mut renderer) = live::Playback::new(&p, 48000, 0, false).unwrap();
+    p.cycle = cycle(0, 100);
+    playback.update(&p).unwrap();
+    let mut out = [0f32; 300];
+    renderer.render(&mut out, 2);
+    assert_eq!(out[298], 0.049);
+    // A new graph takes the loop over.
+    p.tracks.push(constant(0., 0, 10));
+    playback.update(&p).unwrap();
+    renderer.render(&mut out, 2);
+    assert_eq!(out[298], 0.099);
+    drop(renderer);
+    let dir = std::env::temp_dir().join(format!("resonara-loop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (wav, file) = (dir.join("mix.wav"), dir.join("p.resonara.json"));
+    p.export_wav(&wav).unwrap();
+    assert_eq!(hound::WavReader::open(&wav).unwrap().duration(), 900);
+    p.save(&file).unwrap();
+    assert_eq!(Project::load(&file).unwrap().cycle, cycle(0, 100));
+    p.cycle = cycle(5, 5);
+    assert!(p.validate().is_err());
+    std::fs::remove_dir_all(dir).unwrap();
 }

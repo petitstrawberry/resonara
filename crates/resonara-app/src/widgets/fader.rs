@@ -70,7 +70,7 @@ impl GainFader {
             set: Rc::new(set),
             edit: Rc::new(edit),
             name: name.into(),
-            height: theme::FADER_MIN_HEIGHT,
+            height: theme::FADER_HEIGHT,
         }
     }
 

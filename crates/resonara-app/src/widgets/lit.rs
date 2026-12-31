@@ -13,6 +13,10 @@ pub struct Lit {
     /// The color while on, for a state such as mute.
     /// None for a plain switch, which has a neutral tone.
     pub color: Option<SystemColor>,
+    /// Only tint the button with the color, and keep the usual text.
+    pub tinted: bool,
+    /// Room at the left and the right of the label.
+    pub sides: f32,
 }
 
 impl ButtonStyle for Lit {
@@ -20,7 +24,18 @@ impl ButtonStyle for Lit {
         // Only adaptive colors: a style can be described where no palette is
         // current yet, such as in the rows of a lazy list.
         let (fill, text, border): (AdaptiveColor, AdaptiveColor, AdaptiveColor) =
-            if let (true, Some(color)) = (self.on, self.color) {
+            if let (true, true, Some(color)) = (self.on, self.tinted, self.color) {
+                let opacity = match (button.pressed, button.hovered) {
+                    (true, _) => 0.34,
+                    (_, true) => 0.28,
+                    _ => 0.2,
+                };
+                (
+                    color.with_opacity(opacity),
+                    SystemColor::Text.into(),
+                    color.with_opacity(0.75),
+                )
+            } else if let (true, Some(color)) = (self.on, self.color) {
                 let opacity = match (button.pressed, button.hovered) {
                     (true, _) => 0.8,
                     (_, true) => 0.9,
@@ -68,7 +83,7 @@ impl ButtonStyle for Lit {
             text.with_opacity(0.4)
         };
         let ring = if button.focus_ring { 2. } else { 0. };
-        let ring_color: AdaptiveColor = if self.on && self.color.is_some() {
+        let ring_color: AdaptiveColor = if self.on && self.color.is_some() && !self.tinted {
             Color::WHITE.into()
         } else {
             SystemColor::Primary.into()
@@ -77,7 +92,7 @@ impl ButtonStyle for Lit {
             button
                 .label
                 .color(text)
-                .padding_insets(EdgeInsets::new(7., 3., 7., 3.))
+                .padding_insets(EdgeInsets::new(self.sides, 3., self.sides, 3.))
                 .background(fill)
                 .clip_radius(theme::CONTROL_RADIUS)
                 .border_rounded(border, 1., theme::CONTROL_RADIUS)
@@ -94,9 +109,7 @@ impl ButtonStyle for Lit {
 /// White or dark text, whichever reads better on `fill`.
 fn readable_on(fill: SystemColor) -> Color {
     match fill {
-        SystemColor::Yellow | SystemColor::Orange | SystemColor::Green | SystemColor::Warning => {
-            Color::rgb(28, 28, 30)
-        }
+        SystemColor::Yellow | SystemColor::Orange | SystemColor::Warning => Color::rgb(28, 28, 30),
         _ => Color::WHITE,
     }
 }
@@ -106,12 +119,19 @@ pub fn lit(button: Button, on: bool, color: SystemColor) -> impl View + Clone {
     button.button_style(Lit {
         on,
         color: Some(color),
+        tinted: false,
+        sides: 7.,
     })
 }
 
 /// Give `button` the look of a plain switch.
 pub fn switch(button: Button, on: bool) -> impl View + Clone {
-    button.button_style(Lit { on, color: None })
+    button.button_style(Lit {
+        on,
+        color: None,
+        tinted: false,
+        sides: 7.,
+    })
 }
 
 /// A switch with a short text, such as Snap.
@@ -127,6 +147,42 @@ pub fn lit_text(
     action: impl Fn() + 'static,
 ) -> impl View + Clone {
     lit(Button::new(text).font_size(11.).on_click(action), on, color).accessibility_selected(on)
+}
+
+/// A switch with a short text that is tinted in `color` while `on`, for a mode
+/// that stays on for long.
+pub fn tinted_text(
+    text: &str,
+    on: bool,
+    color: SystemColor,
+    action: impl Fn() + 'static,
+) -> impl View + Clone {
+    Button::new(text)
+        .font_size(11.)
+        .on_click(action)
+        .button_style(Lit {
+            on,
+            color: Some(color),
+            tinted: true,
+            sides: 7.,
+        })
+        .accessibility_selected(on)
+}
+
+/// The switch of an insert or a send, 18 by 18: a small icon and its room fill
+/// that exactly, which keeps the icon in the middle.
+pub fn power(on: bool, action: impl Fn() + 'static) -> impl View + Clone {
+    Button::icon_only(Icon::Power)
+        .icon_size(IconSize::Pixels(12))
+        .on_click(action)
+        .button_style(Lit {
+            on,
+            color: None,
+            tinted: false,
+            sides: 3.,
+        })
+        .frame(18., 18.)
+        .accessibility_selected(on)
 }
 
 /// A tool bar switch with an icon that is filled while on.

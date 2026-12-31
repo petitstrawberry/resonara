@@ -31,10 +31,13 @@ fn main() -> Result<()> {
         let mut graph = RoutingGraph {
             nodes: vec![],
             routes: vec![],
+            sidechains: vec![],
             output: NodeId(master),
         };
         for track in 0..tracks {
             project.tracks.push(Track {
+                instrument: None,
+                automation: vec![],
                 name: format!("Track {track}"),
                 clips: (0..4)
                     .map(|part| Clip {

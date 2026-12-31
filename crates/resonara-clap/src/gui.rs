@@ -215,6 +215,58 @@ pub(super) fn service(i: &Instance) -> Result<()> {
     }
     Ok(())
 }
+/// What was chosen in the title bar of a plug-in window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WindowChoice {
+    Bypass(bool),
+    /// The place of a side-chain source in the list, and the upper left corner of
+    /// the window on the screen.
+    Source(usize, (f64, f64)),
+}
+impl PluginOwner {
+    /// Add a bypass button to the title bar of the open window and, if the
+    /// plug-in has a side chain, the list of its sources. Only macOS shows them.
+    pub fn offer_controls(&self, bypassed: bool, sources: &[String], selected: usize) {
+        #[cfg(target_os = "macos")]
+        if let Some(editor) = self.editor() {
+            let listens = self.instance().ports.inputs.len() > 1;
+            editor.offer_controls(bypassed, listens.then_some((sources, selected)));
+        }
+        let _ = (bypassed, sources, selected);
+    }
+    /// A choice made since the last call.
+    pub fn take_choice(&self) -> Option<WindowChoice> {
+        #[cfg(target_os = "macos")]
+        return self.editor()?.controls.as_mut()?.take_choice();
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+    /// The insert was bypassed or enabled elsewhere.
+    pub fn show_bypass(&self, bypassed: bool) {
+        #[cfg(target_os = "macos")]
+        if let Some(controls) = self.editor().and_then(|editor| editor.controls.as_mut()) {
+            controls.show_bypass(bypassed);
+        }
+        let _ = bypassed;
+    }
+    pub fn place_editor(&self, place: (f64, f64)) {
+        #[cfg(target_os = "macos")]
+        if let Some(editor) = self.editor() {
+            editor
+                .window
+                .setFrameTopLeftPoint(NSPoint::new(place.0, place.1));
+        }
+        let _ = place;
+    }
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::mut_from_ref)]
+    fn editor(&self) -> Option<&mut Editor> {
+        self.instance().context.check_owner().ok()?;
+        // The owner's thread is the only one that uses the editor, and none of
+        // the callers reaches plug-in code.
+        unsafe { &mut *self.instance().editor.get() }.as_mut()
+    }
+}
 #[cfg(not(any(target_os = "macos", target_os = "scarlet")))]
 pub(super) fn open(i: &Instance) -> Result<bool> {
     i.context.check_owner()?;
@@ -237,7 +289,9 @@ mod sws;
 use objc2::{MainThreadOnly, rc::Retained};
 #[cfg(target_os = "macos")]
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSFloatingWindowLevel, NSWindow, NSWindowStyleMask,
+    NSApplication, NSBackingStoreType, NSBezelStyle, NSButton, NSButtonType, NSControlSize,
+    NSFloatingWindowLevel, NSFont, NSLayoutAttribute, NSMenuItem, NSPopUpButton, NSTextField,
+    NSTitlebarAccessoryViewController, NSView, NSWindow, NSWindowStyleMask,
 };
 #[cfg(target_os = "macos")]
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize, NSString};
@@ -249,6 +303,7 @@ pub(super) struct Editor {
     api: clap_plugin_gui,
     hidden: bool,
     destroyed: bool,
+    controls: Option<Controls>,
 }
 #[cfg(target_os = "macos")]
 pub(super) fn open(i: &Instance) -> Result<bool> {
@@ -307,16 +362,14 @@ pub(super) fn open(i: &Instance) -> Result<bool> {
     // Keep the editor above the SGFX main window when focus returns there.
     // Ordering a normal-level main window forward otherwise covers the editor.
     window.setLevel(NSFloatingWindowLevel);
-    window.setTitle(&NSString::from_str(&format!(
-        "{} · Resonara",
-        i.descriptor.name
-    )));
+    window.setTitle(&NSString::from_str(&i.descriptor.name));
     window.center();
     let mut editor = Editor {
         window,
         api,
         hidden: false,
         destroyed: false,
+        controls: None,
     };
     let Some(view) = editor.window.contentView() else {
         editor.destroy(i);
@@ -340,8 +393,115 @@ pub(super) fn open(i: &Instance) -> Result<bool> {
     }
     Ok(true)
 }
+/// The host's own controls in the title bar. They are read while the window is
+/// serviced, so that no callback runs outside of it.
+#[cfg(target_os = "macos")]
+struct Controls {
+    window: Retained<NSWindow>,
+    bypass: Retained<NSButton>,
+    bypassed: bool,
+    sources: Option<(Retained<NSPopUpButton>, usize)>,
+}
+#[cfg(target_os = "macos")]
+impl Controls {
+    fn new(
+        marker: MainThreadMarker,
+        window: &Retained<NSWindow>,
+        bypassed: bool,
+        sources: Option<(&[String], usize)>,
+    ) -> Self {
+        const HEIGHT: f64 = 22.;
+        const BYPASS: f64 = 60.;
+        const GAP: f64 = 8.;
+        let rect =
+            |x, y, width, height| NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
+        let font = NSFont::systemFontOfSize(11.);
+        let view = NSView::initWithFrame(
+            NSView::alloc(marker),
+            rect(
+                0.,
+                0.,
+                BYPASS + GAP + if sources.is_some() { 198. } else { 0. },
+                HEIGHT,
+            ),
+        );
+        let bypass = NSButton::initWithFrame(NSButton::alloc(marker), rect(0., 0., BYPASS, HEIGHT));
+        bypass.setButtonType(NSButtonType::PushOnPushOff);
+        bypass.setBezelStyle(NSBezelStyle::AccessoryBarAction);
+        bypass.setTitle(&NSString::from_str("Bypass"));
+        bypass.setFont(Some(&font));
+        view.addSubview(&bypass);
+        let sources = sources.map(|(names, selected)| {
+            let x = BYPASS + GAP;
+            let label = NSTextField::labelWithString(&NSString::from_str("Side chain"), marker);
+            label.setFont(Some(&font));
+            label.setFrame(rect(x, 3., 62., 15.));
+            let list = NSPopUpButton::initWithFrame_pullsDown(
+                NSPopUpButton::alloc(marker),
+                rect(x + 62., 0., 130., HEIGHT),
+                false,
+            );
+            list.setControlSize(NSControlSize::Small);
+            list.setFont(Some(&font));
+            if let Some(menu) = list.menu() {
+                for name in names {
+                    let item = NSMenuItem::new(marker);
+                    item.setTitle(&NSString::from_str(name));
+                    menu.addItem(&item);
+                }
+            }
+            list.selectItemAtIndex(selected as isize);
+            view.addSubview(&label);
+            view.addSubview(&list);
+            (list, selected)
+        });
+        let accessory = NSTitlebarAccessoryViewController::new(marker);
+        accessory.setView(&view);
+        accessory.setLayoutAttribute(NSLayoutAttribute::Right);
+        window.addTitlebarAccessoryViewController(&accessory);
+        let mut controls = Self {
+            window: window.clone(),
+            bypass,
+            bypassed: !bypassed,
+            sources,
+        };
+        controls.show_bypass(bypassed);
+        controls
+    }
+    fn show_bypass(&mut self, bypassed: bool) {
+        if self.bypassed != bypassed {
+            self.bypassed = bypassed;
+            self.bypass.setState(isize::from(bypassed));
+        }
+    }
+    fn take_choice(&mut self) -> Option<WindowChoice> {
+        let bypassed = self.bypass.state() != 0;
+        if bypassed != self.bypassed {
+            self.bypassed = bypassed;
+            return Some(WindowChoice::Bypass(bypassed));
+        }
+        let (list, current) = self.sources.as_mut()?;
+        let selected = usize::try_from(list.indexOfSelectedItem()).ok()?;
+        if selected == *current {
+            return None;
+        }
+        *current = selected;
+        let frame = self.window.frame();
+        Some(WindowChoice::Source(
+            selected,
+            (frame.origin.x, frame.origin.y + frame.size.height),
+        ))
+    }
+}
 #[cfg(target_os = "macos")]
 impl Editor {
+    fn offer_controls(&mut self, bypassed: bool, sources: Option<(&[String], usize)>) {
+        if self.controls.is_none()
+            && let Some(marker) = MainThreadMarker::new()
+        {
+            self.controls = Some(Controls::new(marker, &self.window, bypassed, sources));
+        }
+    }
     fn destroy(&mut self, i: &Instance) {
         if !self.destroyed {
             // Keep the parent NSView alive until the plug-in releases its GUI.

@@ -18,6 +18,8 @@ fn project(samples: Vec<[f32; 2]>) -> Project {
             mute: false,
             solo: false,
             routing: ChannelRouting::default(),
+            instrument: None,
+            automation: vec![],
         }],
         ..Project::default()
     }
@@ -26,6 +28,9 @@ fn insert(kind: InsertKind) -> Insert {
     Insert {
         kind,
         bypass: false,
+        sidechain: None,
+        automation: Default::default(),
+        bypass_automation: Default::default(),
     }
 }
 fn send(target: BusId, gain: f32, pre_fader: bool) -> Send {
@@ -34,6 +39,7 @@ fn send(target: BusId, gain: f32, pre_fader: bool) -> Send {
         gain,
         pre_fader,
         enabled: true,
+        automation: Default::default(),
     }
 }
 fn render(p: &Project, frames: usize) -> Vec<f32> {
@@ -73,6 +79,9 @@ fn inserts_are_persistent_ordered_and_bypassed_without_dsp_state() {
         Insert {
             kind: InsertKind::Gain { gain: 100. },
             bypass: true,
+            sidechain: None,
+            automation: Default::default(),
+            bypass_automation: Default::default(),
         },
     ];
     let graph = p.routing_graph().unwrap();
@@ -481,7 +490,13 @@ fn bypassed_parameters_and_bus_mixer_values_still_validate() {
         InsertKind::Delay { frames: 0 },
         InsertKind::Delay { frames: usize::MAX },
     ] {
-        p.tracks[0].routing.inserts = vec![Insert { kind, bypass: true }];
+        p.tracks[0].routing.inserts = vec![Insert {
+            kind,
+            bypass: true,
+            sidechain: None,
+            automation: Default::default(),
+            bypass_automation: Default::default(),
+        }];
         assert!(p.validate_routing().is_err());
     }
     p.tracks[0].routing.inserts.clear();
@@ -512,10 +527,14 @@ fn routing_roundtrip_legacy_defaults_and_export_use_identical_audio() {
         gain: 0.25,
         pre_fader: true,
         enabled: false,
+        automation: Default::default(),
     });
     p.tracks[0].routing.inserts.push(Insert {
         kind: InsertKind::Gain { gain: 100. },
         bypass: true,
+        sidechain: None,
+        automation: Default::default(),
+        bypass_automation: Default::default(),
     });
     p.bus_mut(id)
         .unwrap()
@@ -615,7 +634,10 @@ fn saved_routing_size_is_bounded_even_when_inserts_are_bypassed() {
     p.tracks[0].routing.inserts = vec![
         Insert {
             kind: InsertKind::Gain { gain: 1. },
-            bypass: true
+            bypass: true,
+            sidechain: None,
+            automation: Default::default(),
+            bypass_automation: Default::default(),
         };
         graph::GraphLimits::default().max_nodes
     ];
@@ -658,4 +680,145 @@ fn saved_routing_budget_counts_enabled_and_disabled_send_gain_nodes() {
                 .contains("budget")
         );
     }
+}
+
+#[test]
+fn inserts_of_the_stereo_output_process_the_whole_mix_before_its_fader() {
+    let mut p = project(vec![[0.2, -0.2]; 8]);
+    p.tracks.push(p.tracks[0].clone());
+    let bus = p.add_bus("Group", BusKind::Group);
+    p.tracks[1].routing.output = Destination::Bus(bus);
+    p.bus_mut(bus)
+        .unwrap()
+        .routing
+        .inserts
+        .push(insert(InsertKind::Gain { gain: 2. }));
+    let text = serde_json::to_string(&p).unwrap();
+    assert!(!text.contains("master_routing"));
+    p.master = 0.5;
+    p.master_routing.inserts = vec![
+        insert(InsertKind::Gain { gain: 0.5 }),
+        insert(InsertKind::Delay { frames: 2 }),
+    ];
+    let restored: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+    assert_eq!(restored.master_routing, p.master_routing);
+    let mut expected = vec![0.; 4];
+    expected.extend([0.15, -0.15].repeat(6));
+    close(&render(&restored, 8), &expected);
+
+    // Its bypass comes after those of the tracks and the buses.
+    let controls = Arc::new(Controls::new(&p));
+    assert_eq!(controls.insert_bypasses.len(), 3);
+    controls.insert_bypasses[1].store(true, Ordering::Relaxed);
+    controls.insert_bypasses[2].store(true, Ordering::Relaxed);
+    let mut engine = Engine::try_new(&p, controls, p.sample_rate, 0).unwrap();
+    let mut out = [0.; 16];
+    engine.render(&mut out, 2);
+    close(&out, &[0.3, -0.3].repeat(8));
+
+    p.master_routing.sends.push(send(bus, 1., false));
+    assert!(p.validate_routing().is_err());
+    p.master_routing.sends.clear();
+    p.master_routing.output = Destination::Bus(bus);
+    assert!(p.validate_routing().is_err());
+}
+
+fn external() -> InsertKind {
+    InsertKind::Clap {
+        plugin: ClapInsert {
+            library: "missing.clap".into(),
+            plugin_id: "org.example.missing".into(),
+            name: "Missing".into(),
+            state: vec![],
+            parameters: vec![],
+        },
+    }
+}
+fn listening(source: SidechainSource) -> Insert {
+    Insert {
+        sidechain: Some(source),
+        ..insert(external())
+    }
+}
+
+#[test]
+fn side_chains_follow_their_tracks_and_end_with_their_source() {
+    let mut p = project(vec![[0.1; 2]; 4]);
+    for name in ["B", "C", "D"] {
+        let mut track = p.tracks[0].clone();
+        track.name = name.into();
+        p.tracks.push(track);
+    }
+    p.tracks[0].routing.inserts = vec![listening(SidechainSource::Track(2))];
+    let source = |p: &Project, listener: &str| {
+        let track = p.tracks.iter().find(|t| t.name == listener).unwrap();
+        match track.routing.inserts[0].sidechain? {
+            SidechainSource::Track(index) => Some(p.tracks[index].name.clone()),
+            SidechainSource::Bus(_) => None,
+        }
+    };
+    for from in 0..4 {
+        for to in 0..4 {
+            let mut moved = p.clone();
+            moved.move_track(from, to);
+            moved.validate_routing().unwrap();
+            assert_eq!(
+                source(&moved, "Source").as_deref(),
+                Some("C"),
+                "{from} {to}"
+            );
+        }
+    }
+    let mut copy = p.tracks[0].clone();
+    copy.name = "Copy".into();
+    p.insert_track(1, copy);
+    assert_eq!(source(&p, "Source").as_deref(), Some("C"));
+    assert_eq!(source(&p, "Copy").as_deref(), Some("C"));
+    p.remove_track(2);
+    assert_eq!(source(&p, "Source").as_deref(), Some("C"));
+    let place = p.tracks.iter().position(|t| t.name == "C").unwrap();
+    p.remove_track(place);
+    assert_eq!(source(&p, "Source"), None);
+    let bus = p.add_bus("Key", BusKind::Aux);
+    p.tracks[0].routing.inserts[0].sidechain = Some(SidechainSource::Bus(bus));
+    p.validate_routing().unwrap();
+    p.remove_bus(bus);
+    assert_eq!(p.tracks[0].routing.inserts[0].sidechain, None);
+}
+#[test]
+fn side_chains_tap_after_inserts_and_never_feed_back() {
+    let mut p = project(vec![[0.1; 2]; 4]);
+    p.tracks.push(p.tracks[0].clone());
+    let bus = p.add_bus("Bus", BusKind::Aux);
+    p.tracks[1].routing.inserts = vec![insert(InsertKind::Gain { gain: 2. })];
+    p.tracks[0].routing.inserts = vec![listening(SidechainSource::Track(1))];
+    let graph = p.routing_graph().unwrap();
+    assert_eq!(graph.sidechains.len(), 1);
+    let tap = graph
+        .nodes
+        .iter()
+        .find(|node| node.id == graph.sidechains[0].from)
+        .unwrap();
+    assert!(matches!(tap.processor, Processor::Gain { .. }));
+    // A listening insert that is not installed passes its channel alone.
+    let heard = render(&p, 4);
+    close(&heard, &[0.3; 8]);
+
+    p.tracks[0].routing.sends.push(send(bus, 1., false));
+    let (track, aux) = (SidechainSource::Track, SidechainSource::Bus(bus));
+    assert_eq!(p.sidechain_choices(0), [track(1)]);
+    assert_eq!(p.sidechain_choices(1), []);
+    assert_eq!(p.sidechain_choices(2), [track(0), track(1)]);
+    assert_eq!(p.sidechain_choices(3), [track(0), track(1), aux]);
+    for wrong in [track(0), track(9), aux, SidechainSource::Bus(BusId(99))] {
+        let mut p = p.clone();
+        p.tracks[0].routing.inserts[0].sidechain = Some(wrong);
+        assert!(p.validate_routing().is_err(), "{wrong:?}");
+    }
+    let mut both = p.clone();
+    both.tracks[1]
+        .routing
+        .inserts
+        .push(listening(SidechainSource::Track(0)));
+    assert!(both.validate_routing().is_err());
 }

@@ -74,11 +74,10 @@ impl Daw {
         self.refresh(true);
     }
     pub(super) fn add_track(&self, after: Option<usize>) {
+        let lanes = self.take_lanes();
+        let at = after.map_or(lanes.len(), |i| (i + 1).min(lanes.len()));
         self.edit("Add audio track", |m| {
-            let at = after.map_or(m.project.tracks.len(), |i| {
-                (i + 1).min(m.project.tracks.len())
-            });
-            m.project.tracks.insert(
+            m.project.insert_track(
                 at,
                 resonara_core::Track {
                     name: format!("Audio track {}", m.project.tracks.len() + 1),
@@ -88,6 +87,8 @@ impl Daw {
                     mute: false,
                     solo: false,
                     routing: Default::default(),
+                    instrument: None,
+                    automation: vec![],
                 },
             );
             m.selected = at;
@@ -95,6 +96,9 @@ impl Daw {
             m.clip = None;
             Ok(())
         });
+        if self.model.borrow().project.tracks.len() > lanes.len() {
+            self.place_lanes(&lanes, |i| (i != at).then(|| i - usize::from(i > at)));
+        }
     }
     pub(super) fn open_track_menu(&self, target: Option<usize>, anchor: Point) {
         if self.busy() || self.dialog.get() != Dialog::None {

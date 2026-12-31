@@ -1,7 +1,7 @@
 //! Installed libraries are indexed without executing code. Descriptor inspection
 //! happens only when the user opens/rescans the CLAP picker, on the control thread.
 use super::*;
-use std::{collections::BTreeMap, path::Path, sync::Mutex};
+use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClapChoice {
@@ -11,9 +11,21 @@ pub struct ClapChoice {
     pub vendor: String,
 }
 
+impl ClapChoice {
+    /// The interface through which the plug-in is used.
+    pub fn format(&self) -> &'static str {
+        if self.library == AUDIO_UNIT_LIBRARY {
+            "Audio Unit"
+        } else {
+            "CLAP"
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct ClapCatalog {
     pub effects: Vec<ClapChoice>,
+    pub instruments: Vec<ClapChoice>,
     pub warnings: Vec<String>,
 }
 
@@ -224,6 +236,24 @@ pub(super) fn resolve(library: &str) -> Result<PathBuf> {
 /// trusted code during inspection; call only on the owner/control thread.
 pub fn scan_installed() -> ClapCatalog {
     let index = refresh_index();
+    #[cfg(target_os = "macos")]
+    {
+        let mut result = catalog(&index);
+        // The registry describes these without running them.
+        result.effects.extend(
+            resonara_clap::au::discover()
+                .into_iter()
+                .map(|unit| ClapChoice {
+                    library: AUDIO_UNIT_LIBRARY.into(),
+                    plugin_id: unit.id,
+                    name: unit.name,
+                    vendor: unit.vendor,
+                }),
+        );
+        sort(&mut result.effects);
+        result
+    }
+    #[cfg(not(target_os = "macos"))]
     catalog(&index)
 }
 
@@ -242,34 +272,37 @@ fn catalog(index: &Index) -> ClapCatalog {
         match descriptors {
             Ok(descriptors) => {
                 for descriptor in descriptors {
-                    if descriptor.features.iter().any(|f| f == "audio-effect")
-                        && !descriptor
-                            .features
-                            .iter()
-                            .any(|f| f == "instrument" || f == "note-effect")
-                    {
-                        if result.effects.len() >= MAX_LIBRARIES {
-                            result
-                                .warnings
-                                .push("CLAP effect listing limit reached".into());
-                            return result;
-                        }
-                        result.effects.push(ClapChoice {
-                            library: library.clone(),
-                            plugin_id: descriptor.id,
-                            name: descriptor.name,
-                            vendor: descriptor.vendor,
-                        });
+                    let list = if descriptor.is_instrument() {
+                        &mut result.instruments
+                    } else if descriptor.is_audio_effect() {
+                        &mut result.effects
+                    } else {
+                        continue;
+                    };
+                    if list.len() >= MAX_LIBRARIES {
+                        result.warnings.push("CLAP listing limit reached".into());
+                        return result;
                     }
+                    list.push(ClapChoice {
+                        library: library.clone(),
+                        plugin_id: descriptor.id,
+                        name: descriptor.name,
+                        vendor: descriptor.vendor,
+                    });
                 }
             }
             Err(error) => result.warnings.push(format!("{library}: {error}")),
         }
     }
-    result.effects.sort_by(|a, b| {
+    for list in [&mut result.effects, &mut result.instruments] {
+        sort(list);
+    }
+    result
+}
+fn sort(list: &mut [ClapChoice]) {
+    list.sort_by(|a, b| {
         (&a.name, &a.library, &a.plugin_id).cmp(&(&b.name, &b.library, &b.plugin_id))
     });
-    result
 }
 
 fn installed(path: &Path) -> bool {

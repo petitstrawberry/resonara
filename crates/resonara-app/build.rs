@@ -59,7 +59,7 @@ fn bundle_freeverb() {
         "src",
         "editor",
         "../../crates/scarlet-clap-gui",
-        "vendor/clap-sys",
+        "../shared",
     ] {
         println!("cargo:rerun-if-changed={}", plugin.join(name).display());
     }
@@ -130,8 +130,8 @@ fn bundle_freeverb() {
     for name in [
         "LICENSE",
         "vendor/freeverb/LICENSE",
-        "vendor/clap-sys/LICENSE-MIT",
-        "vendor/clap-sys/LICENSE-CLAP",
+        "../shared/clap-sys/LICENSE-MIT",
+        "../shared/clap-sys/LICENSE-CLAP",
     ] {
         println!("cargo:rerun-if-changed={}", plugin.join(name).display());
         notices.push_str(&format!(

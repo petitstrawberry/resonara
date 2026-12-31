@@ -24,16 +24,8 @@ impl Daw {
         self.routing_menu.set(None);
         self.menu_choice.set(0);
         self.dialog_error.set(String::new());
+        self.open_menu_here();
         self.dialog.set(Dialog::InsertPicker(target));
-    }
-    pub(super) fn open_insert_actions(&self, target: RoutingTarget, slot: usize) {
-        if self.busy() {
-            return;
-        }
-        self.clear_control_focus();
-        self.routing_menu.set(None);
-        self.menu_choice.set(0);
-        self.dialog.set(Dialog::InsertActions(target, slot));
     }
     pub(super) fn open_insert_editor(&self, target: RoutingTarget, slot: usize) {
         if self.busy() {
@@ -97,7 +89,8 @@ impl Daw {
             3 => match plugins::load_bundled_gain() {
                 Ok(plugin) => InsertKind::Clap { plugin },
                 Err(error) => {
-                    self.dialog_error.set(format!("CLAP unavailable: {error}"));
+                    self.dialog_error
+                        .set(format!("Plug-in unavailable: {error}"));
                     return;
                 }
             },
@@ -114,6 +107,37 @@ impl Daw {
         self.dialog.set(Dialog::None);
         self.add_insert(target, selected);
     }
+    /// The side-chain sources that an insert can take, with their names.
+    pub(super) fn sidechain_choices(
+        &self,
+        target: RoutingTarget,
+    ) -> Vec<(resonara_core::SidechainSource, String)> {
+        let m = self.model.borrow();
+        let Some(channel) = target.channel(&m.project) else {
+            return vec![];
+        };
+        m.project
+            .sidechain_choices(channel)
+            .into_iter()
+            .filter_map(|source| Some((source, routing::sidechain_name(&m.project, source)?)))
+            .collect()
+    }
+    pub(super) fn set_sidechain(
+        &self,
+        target: RoutingTarget,
+        slot: usize,
+        source: Option<resonara_core::SidechainSource>,
+    ) {
+        self.dialog.set(Dialog::None);
+        self.routing_edit(target, "Change side chain", |routing| {
+            routing
+                .inserts
+                .get_mut(slot)
+                .ok_or("Insert no longer exists")?
+                .sidechain = source;
+            Ok(())
+        });
+    }
     pub(super) fn insert_action(&self, target: RoutingTarget, slot: usize, action: usize) {
         self.dialog.set(Dialog::None);
         match action {
@@ -122,6 +146,11 @@ impl Daw {
             2 => self.move_insert(target, slot, -1),
             3 => self.move_insert(target, slot, 1),
             4 => self.remove_insert(target, slot),
+            7 => {
+                self.clear_control_focus();
+                self.open_menu_here();
+                self.dialog.set(Dialog::SidechainPicker(target, slot));
+            }
             6 => {
                 self.close_native_editors();
                 self.open_generic_editor(target, slot);
@@ -132,7 +161,6 @@ impl Daw {
     pub(super) fn handle_insert_popup_key(&self, key: KeyCode) -> bool {
         let count = match self.dialog.get() {
             Dialog::InsertPicker(_) => 7,
-            Dialog::InsertActions(..) => 7,
             Dialog::ClapPicker(_) => self.plugin_catalog.borrow().effects.len() + 2,
             _ => return false,
         };
@@ -144,9 +172,6 @@ impl Daw {
             KeyCode::Enter => match self.dialog.get() {
                 Dialog::InsertPicker(target) => {
                     self.select_insert_kind(target, self.menu_choice.get())
-                }
-                Dialog::InsertActions(target, slot) => {
-                    self.insert_action(target, slot, self.menu_choice.get())
                 }
                 Dialog::ClapPicker(target) => self.select_clap(target, self.menu_choice.get()),
                 _ => {}
@@ -244,12 +269,12 @@ impl Daw {
             Ok(updated) => plugin = updated,
             Err(error) => {
                 self.dialog_error
-                    .set(format!("Could not update CLAP: {error}"));
+                    .set(format!("Could not update the plug-in: {error}"));
                 return;
             }
         }
         self.dialog.set(Dialog::None);
-        self.routing_edit(target, "Edit CLAP parameters", |routing| {
+        self.routing_edit(target, "Edit plug-in parameters", |routing| {
             routing
                 .inserts
                 .get_mut(slot)

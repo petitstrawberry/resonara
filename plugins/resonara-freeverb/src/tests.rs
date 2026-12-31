@@ -1,4 +1,5 @@
 use super::*;
+use crate::clap::*;
 use clap_sys::audio_buffer::clap_audio_buffer;
 use std::{
     alloc::{GlobalAlloc, Layout, System},

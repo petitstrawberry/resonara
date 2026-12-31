@@ -1,8 +1,9 @@
 //! The arrangement: its tools, the ruler and a row for each track, with the
 //! header of the track beside its regions.
 use super::commands::TrackDrag;
+use super::selection::{cycle_bar, marquee_shade};
 use super::*;
-use crate::theme::{self, HEADER, ROW, RULER};
+use crate::theme::{self, CYCLE, HEADER, RULER};
 use crate::timeline::TickKind;
 use crate::widgets::lit;
 
@@ -11,7 +12,12 @@ pub(super) const TOOLS: f32 = 36.;
 
 /// A vertical line at `position` seconds in a view of `span` seconds from
 /// `start`, drawn again as the playhead moves.
-fn playhead(position: State<f64>, start: f64, span: f64, marker: bool) -> impl View + Clone {
+pub(super) fn playhead(
+    position: State<f64>,
+    start: f64,
+    span: f64,
+    marker: bool,
+) -> impl View + Clone {
     let at = position.clone();
     Drawing::new(move |ctx, size| {
         let x = ((at.get() - start) / span) as f32 * size.width;
@@ -38,6 +44,38 @@ fn playhead(position: State<f64>, start: f64, span: f64, marker: bool) -> impl V
     .accessibility_hidden(true)
 }
 
+/// Where a click would cut a region of a track.
+fn cut_line(
+    cut: State<Option<(usize, f64)>>,
+    index: usize,
+    start: f64,
+    span: f64,
+) -> impl View + Clone {
+    let at = cut.clone();
+    Drawing::new(move |ctx, size| {
+        let Some((_, seconds)) = at.get().filter(|(track, _)| *track == index) else {
+            return;
+        };
+        let x = ((seconds - start) / span) as f32 * size.width;
+        let ink = ColorPalette::current().text_primary();
+        let mut y = 0.;
+        while y < size.height {
+            ctx.fill_rect(Rect::from_xywh(x - 0.75, y, 1.5, 5.), ink);
+            y += 8.;
+        }
+        for (edge, inside) in [(0., 7.), (size.height, size.height - 7.)] {
+            let mark = [
+                Point::new(x - 5., edge),
+                Point::new(x + 5., edge),
+                Point::new(x, inside),
+            ];
+            ctx.fill_path(&mark, ink);
+        }
+    })
+    .redraw_on(&cut)
+    .accessibility_hidden(true)
+}
+
 impl Daw {
     fn snap_caption(&self) -> String {
         if self.snap.get() {
@@ -53,19 +91,25 @@ impl Daw {
     fn arrange_tools(&self) -> AnyView {
         let snap = self.clone();
         let follow = self.clone();
+        let automation = self.clone();
         let start = self.view_start.get();
         let span = self.view_span.get();
         AnyView::new(
             row! {
-                Picker::new(self.tool.clone())
-                    .option(0usize, "Pointer")
-                    .option(1usize, "Split")
-                    .style(PickerStyle::Segmented)
-                    .help("Pointer selects, moves and trims · 1. Split cuts a region where it is clicked · 2"),
+                self.tool_button(false),
+                self.tool_button(true),
+                self.tool(Icon::Cut, "Split at the playhead · Cmd+T", |s| s.split()),
                 lit::switch_text(&self.snap_caption(), self.snap.get(), move || {
                     snap.snap.set(!snap.snap.get())
                 })
                 .help("Snap to the grid of the display: notes and bars, 100 ms or one sample"),
+                lit::tinted_text(
+                    "Automation",
+                    self.automation_shown.get(),
+                    SystemColor::Green,
+                    move || automation.toggle_automation(),
+                )
+                .help("Draw values of the mixer and of plug-ins along the tracks · A"),
                 Spacer::new(),
                 self.tool(Icon::ChevronLeft, "Scroll left", |s| {
                     s.scroll_timeline(-s.view_span.get() * 0.5)
@@ -124,7 +168,13 @@ impl Daw {
             }
         })
         .accessibility_hidden(true);
-        let mut layers: Vec<Box<dyn View>> = vec![Box::new(marks.frame(width, RULER))];
+        let mut layers: Vec<Box<dyn View>> = vec![
+            Box::new(
+                cycle_bar(self.cycle.clone(), start, span, m.project.sample_rate)
+                    .frame(width, RULER),
+            ),
+            Box::new(marks.frame(width, RULER)),
+        ];
         let step = grid.label_step;
         let first = (start / step).floor() as i64;
         for i in first..=first + 12 {
@@ -144,7 +194,7 @@ impl Daw {
                     .tone(TextTone::Secondary)
                     .alignment(Alignment::Leading)
                     .frame(90., 14.)
-                    .offset(x + 4., 2.),
+                    .offset(x + 4., CYCLE),
                 ));
             }
         }
@@ -159,24 +209,34 @@ impl Daw {
                 .clip()
                 .on_drag_gesture(
                     DragGesture::new().minimum_distance(0.),
-                    move |drag| match drag.phase {
-                        GesturePhase::Started => {
-                            s.region_editor.ruler_bounds.set(None);
-                            s.ruler_press(drag.location.x, start, span, drag.size.width);
-                        }
-                        GesturePhase::Moved => {
-                            s.ruler_move(drag.location.x);
-                        }
-                        GesturePhase::Ended => {
-                            s.ruler_release(drag.location.x);
-                        }
-                        _ => {
-                            s.cancel_ruler_drag();
+                    move |drag| {
+                        let cycling = s.cycle_drag.get().is_some();
+                        match drag.phase {
+                            GesturePhase::Started if drag.start.y < CYCLE => {
+                                s.cycle_press(drag.start.x);
+                                s.cycle_move(drag.location.x);
+                            }
+                            GesturePhase::Started => {
+                                s.region_editor.ruler_bounds.set(None);
+                                s.ruler_press(drag.location.x, start, span, drag.size.width);
+                            }
+                            GesturePhase::Moved if cycling => s.cycle_move(drag.location.x),
+                            GesturePhase::Moved => {
+                                s.ruler_move(drag.location.x);
+                            }
+                            GesturePhase::Ended if cycling => s.cycle_release(),
+                            GesturePhase::Ended => {
+                                s.ruler_release(drag.location.x);
+                            }
+                            _ => {
+                                s.cancel_cycle_drag();
+                                s.cancel_ruler_drag();
+                            }
                         }
                     },
                 )
                 .accessibility_label("Ruler")
-                .help("Click or drag to move the playhead"),
+                .help("Above: drag to set the cycle, click it to switch it · C. Below: move the playhead"),
         )
     }
 
@@ -261,52 +321,71 @@ impl Daw {
         } else {
             Color::CLEAR.into()
         };
+        let level = AnyView::new(
+            row! {
+                Slider::new(c.gain_normalized.clone())
+                    .min(0.)
+                    .max(1.)
+                    .dragging_state(c.dragging_gain.clone())
+                    .on_change(move |v| gain.mix_normalized(index, v))
+                    .tint(SystemColor::TextSecondary)
+                    .frame_width(72.)
+                    .accessibility_label(format!("Level of {}", t.name))
+                    .accessibility_value(c.gain_text.get()),
+                Text::from_state(c.gain_text.clone())
+                    .font_size(10.)
+                    .monospaced_digits()
+                    .tone(TextTone::Secondary)
+                    .alignment(Alignment::Trailing)
+                    .frame(48., 22.)
+            }
+            .spacing(5.),
+        );
+        let muted = self.is_on(t, resonara_core::AutomationTarget::Mute);
+        let soloed = self.is_on(t, resonara_core::AutomationTarget::Solo);
+        let mut rows: Vec<Box<dyn View>> = vec![
+            Box::new(
+                row! {
+                    theme::digits(format!("{:02}", index + 1), 11.).tone(TextTone::Secondary),
+                    Text::new(theme::elide(&t.name, 20)).font_size(12.).bold(),
+                    Spacer::new(),
+                    theme::caption(Self::source_kind(t)).font_size(10.)
+                }
+                .spacing(6.),
+            ),
+            Box::new(
+                row! {
+                    lit::lit_text("M", muted, SystemColor::Orange, move || {
+                        mute.mix(index, None, None, Some(false))
+                    })
+                    .frame(26., 22.)
+                    .help("Mute · M")
+                    .accessibility_label(format!("Mute {}", t.name)),
+                    lit::lit_text("S", soloed, SystemColor::Yellow, move || {
+                        solo.mix(index, None, None, Some(true))
+                    })
+                    .frame(26., 22.)
+                    .help("Solo")
+                    .accessibility_label(format!("Solo {}", t.name)),
+                    level
+                }
+                .spacing(5.),
+            ),
+        ];
+        if self.automation_shown.get() {
+            rows.push(Box::new(self.automation_controls(index, 0)));
+        }
         AnyView::new(
             row! {
-                Rectangle::new().fill(theme::track_color(index)).frame(3., ROW - 12.),
-                vstack! {
-                    row! {
-                        theme::digits(format!("{:02}", index + 1), 11.).tone(TextTone::Secondary),
-                        Text::new(theme::elide(&t.name, 20)).font_size(12.).bold(),
-                        Spacer::new(),
-                        theme::caption(Self::source_kind(t)).font_size(10.)
-                    }
-                    .spacing(6.),
-                    row! {
-                        lit::lit_text("M", t.mute, SystemColor::Orange, move || {
-                            mute.mix(index, None, None, Some(false))
-                        })
-                        .frame(26., 22.)
-                        .help("Mute · M")
-                        .accessibility_label(format!("Mute {}", t.name)),
-                        lit::lit_text("S", t.solo, SystemColor::Yellow, move || {
-                            solo.mix(index, None, None, Some(true))
-                        })
-                        .frame(26., 22.)
-                        .help("Solo")
-                        .accessibility_label(format!("Solo {}", t.name)),
-                        Slider::new(c.gain_normalized.clone())
-                            .min(0.)
-                            .max(1.)
-                            .dragging_state(c.dragging_gain.clone())
-                            .on_change(move |v| gain.mix_normalized(index, v))
-                            .tint(SystemColor::TextSecondary)
-                            .frame_width(72.)
-                            .accessibility_label(format!("Level of {}", t.name))
-                            .accessibility_value(theme::db(t.gain)),
-                        theme::digits(theme::db(t.gain), 10.)
-                            .tone(TextTone::Secondary)
-                            .alignment(Alignment::Trailing)
-                            .frame(48., 22.)
-                    }
-                    .spacing(5.)
-                }
-                .spacing(8.)
+                Rectangle::new().fill(theme::track_color(index)).frame(3., self.row.get() - 12.),
+                VStack::new(rows)
+                .spacing(if self.automation_shown.get() { 6. } else { 8. })
+                    .alignment(Alignment::Leading)
                 .padding_insets(EdgeInsets::new(9., 0., 10., 0.))
             }
             .spacing(0.)
             .padding_insets(EdgeInsets::new(6., 0., 0., 0.))
-            .frame(HEADER, ROW)
+            .frame(HEADER, self.row.get())
             .background(fill)
             .on_click(move || select.choose(index, None))
             .context_menu(self.track_menu(index))
@@ -318,17 +397,19 @@ impl Daw {
         let m = self.model.borrow();
         let t = &m.project.tracks[index];
         let c = &m.channels[index];
-        let selected = index == m.selected;
+        let group = m.chosen();
         let start = self.view_start.get();
         let span = self.view_span.get();
         let mut layers: Vec<Box<dyn View>> = vec![
             Box::new(SgfxCanvas::from_state(
                 c.canvas,
                 width,
-                ROW,
+                self.row.get(),
                 c.frame.clone(),
             )),
-            Box::new(playhead(self.playhead.clone(), start, span, false).frame(width, ROW)),
+            Box::new(
+                playhead(self.playhead.clone(), start, span, false).frame(width, self.row.get()),
+            ),
         ];
         for (ci, clip) in t.clips.iter().enumerate() {
             let Some(projection) =
@@ -338,7 +419,7 @@ impl Daw {
             };
             let visible = (projection.right - projection.left - 12.).max(0.);
             if visible > 40. {
-                let chosen = selected && m.clip == Some(ci);
+                let chosen = group.contains(&(index, ci));
                 let name = Text::new(t.name.clone()).font_size(11.);
                 let name = if chosen { name.bold() } else { name };
                 layers.push(Box::new(
@@ -350,7 +431,7 @@ impl Daw {
                 ));
             }
             if clip.source_channels == 2 && visible > 24. {
-                for lane in wave::lanes(clip.source_channels, ROW) {
+                for lane in wave::lanes(clip.source_channels, self.row.get()) {
                     layers.push(Box::new(
                         Text::new(if lane.channel == 0 { "L" } else { "R" })
                             .font_size(8.)
@@ -361,57 +442,105 @@ impl Daw {
                 }
             }
         }
+        layers.push(Box::new(
+            marquee_shade(self.marquee.clone(), index, start, span).frame(width, self.row.get()),
+        ));
+        layers.push(Box::new(
+            cut_line(self.cut.clone(), index, start, span).frame(width, self.row.get()),
+        ));
+        let automating = self.automation_shown.get();
+        if automating {
+            layers.extend(self.automation_layers(index, 0, width));
+        }
+        let hover = self.clone();
+        let zoom = self.clone();
+        let menu = self.clone();
+        layers.push(Box::new(PointerWatch::layer(
+            Size::new(width, self.row.get()),
+            move |at, up, modifiers| zoom.wheel_zoom(at.x, up, modifiers),
+            move |at| menu.menu_press(index, at.x),
+        )));
         let s = self.clone();
         AnyView::new(
             ZStack::new(layers)
                 .alignment(Alignment::TopLeading)
-                .frame(width, ROW)
+                .frame(width, self.row.get())
                 .clip()
+                .on_pointer_hover(move |phase| match phase {
+                    HoverPhase::Active(at) if !automating => {
+                        hover.hover_lane(Some((index, at.position.x)), at.modifiers)
+                    }
+                    _ => hover.hover_lane(None, Default::default()),
+                })
                 .on_drag_gesture(
                     DragGesture::new().minimum_distance(0.),
                     move |drag| match drag.phase {
                         GesturePhase::Started => {
-                            s.clip_press(index, drag.start.x, drag.click_count as u32);
+                            let clicks = drag.click_count as u32;
+                            if automating {
+                                s.point_press(index, 0, drag.start, clicks, drag.modifiers);
+                                return;
+                            }
+                            s.lane_press(index, drag.start, clicks, drag.modifiers);
                             if drag.location != drag.start {
-                                s.clip_drag(drag.location.x);
+                                s.lane_move(drag.location, drag.modifiers);
                             }
                         }
                         GesturePhase::Moved => {
-                            s.clip_drag(drag.location.x);
+                            if !s.point_move(drag.location) {
+                                s.lane_move(drag.location, drag.modifiers);
+                            }
                         }
                         GesturePhase::Ended => {
-                            s.clip_release();
+                            if !s.point_release() {
+                                s.lane_release();
+                            }
                         }
-                        _ => s.cancel_drag(),
+                        _ => {
+                            s.cancel_point_drag();
+                            s.cancel_marquee();
+                            s.cancel_drag();
+                        }
                     },
                 )
+                .context_menu(if automating {
+                    self.automation_menu(index, 0)
+                } else {
+                    self.region_menu()
+                })
                 .accessibility_label(format!("Regions of {}", t.name)),
         )
     }
 
     pub(super) fn track_row(&self, index: usize) -> AnyView {
         if index >= self.model.borrow().project.tracks.len() {
-            return AnyView::new(Spacer::new().frame(1., ROW));
+            return AnyView::new(Spacer::new().frame(1., self.row.get()));
         }
         let width = self.timeline_width();
+        let height = self.track_height(index);
+        let mut rows: Vec<Box<dyn View>> = vec![Box::new(
+            row! { self.track_header(index), self.track_lane(index, width) }.spacing(0.),
+        )];
+        for lane in self.shown_lanes(index) {
+            rows.push(Box::new(self.lane_row(index, lane, width)));
+        }
         let (moved, over) = (self.clone(), self.clone());
         // Where a dragged track would go.
         let mark = if self.track_over.get() == Some(index) {
             Rectangle::new()
                 .fill(SystemColor::Primary.with_opacity(0.12))
-                .frame(HEADER + width, ROW)
+                .frame(HEADER + width, height)
         } else {
             Rectangle::new().fill(Color::CLEAR).frame(0., 0.)
         };
         AnyView::new(
             ZStack::new(vec![
-                Box::new(
-                    row! { self.track_header(index), self.track_lane(index, width) }.spacing(0.),
-                ) as Box<dyn View>,
+                Box::new(VStack::new(rows).spacing(0.).alignment(Alignment::Leading))
+                    as Box<dyn View>,
                 Box::new(mark),
             ])
             .alignment(Alignment::TopLeading)
-            .frame(HEADER + width, ROW)
+            .frame(HEADER + width, height)
             .drop_destination(move |track: TrackDrag, _| {
                 moved.track_over.set(None);
                 moved.move_track(track.0, index);
@@ -465,10 +594,19 @@ impl Daw {
             self.empty_arrangement(size.width, rows_height)
         } else {
             let rows = self.clone();
+            let row = self.row.get();
+            let total: f32 = (0..count).map(|track| self.track_height(track)).sum();
+            let build = move |i| rows.track_row(i);
+            // Tracks with lanes under them are higher than the others.
+            let stack = if self.automation_shown.get() {
+                LazyVStack::fitting(count, row, build)
+            } else {
+                LazyVStack::new(count, row, build)
+            };
             AnyView::new(
-                ScrollView::new(LazyVStack::new(count, ROW, move |i| rows.track_row(i)))
+                ScrollView::new(stack)
                     .vertical()
-                    .content_size(HEADER + width, count as f32 * ROW)
+                    .content_size(HEADER + width, total)
                     .frame(size.width, rows_height),
             )
         };
@@ -491,7 +629,8 @@ impl Daw {
         };
         let resize = self.clone();
         AnyView::new(
-            HorizontalWheel(layout, Rc::new(move |dx| wheel.scroll_wheel(dx)))
+            PointerWatch::wheel(layout, move |dx| wheel.scroll_wheel(dx))
+                .on_pointer_hover(keep_place(Area::Timeline, self.pointer.clone()))
                 .frame(f32::INFINITY, f32::INFINITY)
                 .border_rounded(edge, 2., theme::PANEL_RADIUS)
                 .drop_destination(move |files: DroppedFiles, _| {
@@ -510,9 +649,13 @@ impl Daw {
                             resize.arrangement_size.set(size);
                             if resize.panel_visible.get() {
                                 let full = (resize.workspace_height() - theme::GAP).max(1.);
-                                resize
-                                    .panel_fraction
-                                    .set((size.height / full).clamp(0.1, 0.9));
+                                let share = size.height / full;
+                                let resized = resize.panel_basis.replace(full) != full;
+                                // Only a moved divider is kept; until then the pane
+                                // has its first height in every window.
+                                if !resized && (share - resize.pane_split()).abs() * full > 3. {
+                                    resize.panel_fraction.set(share.clamp(0.1, 0.9));
+                                }
                             }
                             resize.refresh(true);
                         }

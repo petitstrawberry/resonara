@@ -10,7 +10,7 @@ use scarlet_ui::event::KeyModifiers;
 const SHEET: f32 = 520.;
 
 /// A sheet with a title, a line that explains it, its content and buttons.
-fn sheet(
+pub(super) fn sheet(
     title: &str,
     detail: &str,
     content: Vec<Box<dyn View>>,
@@ -63,7 +63,7 @@ impl Daw {
         binding
     }
 
-    fn dialog_button(
+    pub(super) fn dialog_button(
         &self,
         text: &str,
         action: impl Fn(Self) + 'static,
@@ -97,7 +97,7 @@ impl Daw {
             FileAction::Export => (
                 "Export mixdown",
                 "Export",
-                "A stereo 32-bit float WAV at the project rate, with mute, solo and master",
+                "A stereo WAV at the project rate, with mute, solo and master",
             ),
         };
         let width = 640.;
@@ -192,23 +192,84 @@ impl Daw {
         ))
     }
 
+    pub(super) fn export_format(&self) -> ExportFormat {
+        ExportFormat {
+            depth: self.export_depth.get(),
+            dither: self.export_dither.get(),
+        }
+    }
+
+    /// Choose the samples of the file, then its place.
+    pub(super) fn dialog_for_export(&self) {
+        if !self.busy() {
+            self.dialog.set(Dialog::ExportFormat);
+        }
+    }
+
+    fn export_format_sheet(&self) -> AnyView {
+        let refresh = self.clone();
+        let mut depth = Picker::new(self.export_depth.clone()).style(PickerStyle::Segmented);
+        for option in [SampleDepth::Int16, SampleDepth::Int24, SampleDepth::Float32] {
+            depth = depth.option(option, depth_name(option));
+        }
+        let float = self.export_depth.get() == SampleDepth::Float32;
+        fn row(name: &str, control: impl View + Clone + 'static) -> Box<dyn View> {
+            Box::new(row! { theme::label(name), Spacer::new(), control }.frame_width(SHEET - 48.))
+        }
+        let mut content = vec![row("Samples", depth.on_change(move |_| refresh.changed()))];
+        if !float {
+            content.push(row(
+                "Dither",
+                Toggle::new(self.export_dither.clone())
+                    .help("Add noise of one step, so quiet sounds fade instead of breaking up")
+                    .accessibility_label("Dither"),
+            ));
+        }
+        AnyView::new(sheet(
+            "Export mixdown",
+            if float {
+                "Keeps every level, also above 0 dBFS. For more work on the mix"
+            } else {
+                "Levels above 0 dBFS are clipped. Dither once, in the last export"
+            },
+            content,
+            vec![
+                self.dialog_button("Cancel", |s| s.close_dialog(), false),
+                self.dialog_button("Choose file…", |s| s.open_dialog(FileAction::Export), true),
+            ],
+            SHEET,
+        ))
+    }
+
     fn help_sheet(&self) -> AnyView {
         let rows: Vec<(&str, &str)> = vec![
             ("Space", "Play or stop"),
-            ("Home", "Return to the start"),
-            ("← →", "Move the playhead by 100 ms"),
-            ("1 · 2", "Pointer · split tool"),
-            ("S", "Split at the playhead"),
-            ("C", "Metronome"),
-            ("+ −", "Zoom"),
-            ("F", "Fit the project"),
+            ("Return", "Return to the start"),
+            (", · .", "One bar back · on"),
+            ("C · ⌘U", "Cycle · set it to the regions"),
+            (
+                "A",
+                "Automation: click adds a point, a double click deletes it",
+            ),
+            ("K", "Metronome"),
+            ("T", "Tools: T pointer · I scissors · E eraser"),
+            ("⌘ Click", "Use the other tool while ⌘ is held"),
+            ("⇧ Click", "Add a region to the selection"),
+            ("⌥ Drag", "Copy regions"),
+            ("⌘T", "Split at the playhead"),
+            ("⌘R", "Repeat the regions"),
+            ("⌘X · ⌘C · ⌘V", "Cut · copy · paste at the playhead"),
+            ("Delete", "Delete the regions"),
+            ("Z", "Zoom to the regions, or to everything"),
+            ("⌘ Arrows", "Zoom · height of the tracks"),
+            ("Pinch · ⌥ Pinch", "The same with the trackpad"),
             ("I · X · E", "Inspector · mixer · region editor"),
+            ("⌘2", "Mixer in a window"),
             ("↑ ↓", "Select a track"),
-            ("M", "Mute the selected channel"),
-            ("Delete", "Delete the selected region"),
+            ("M · S", "Mute · solo the selected channel"),
             ("⌘Z · ⇧⌘Z", "Undo · redo"),
             ("⌘D", "Duplicate the track"),
-            ("⌘I · ⌘E", "Import audio · export a mixdown"),
+            ("⌘I · ⌘B", "Import audio · export a mixdown"),
             ("⌘O · ⌘S", "Open · save"),
         ];
         let keys: Vec<Box<dyn View>> = rows
@@ -229,7 +290,7 @@ impl Daw {
             vec![
                 Box::new(VStack::new(keys).spacing(6.).alignment(Alignment::Leading)),
                 Box::new(theme::caption(
-                    "Built-in inserts and native stereo CLAP effects are supported. Recording and MIDI are not.",
+                    "Built-in inserts, CLAP effects and, on macOS, Audio Units are supported. Recording and MIDI are not.",
                 )),
             ],
             vec![self.dialog_button("Done", |s| s.close_dialog(), true)],
@@ -367,9 +428,8 @@ impl Daw {
                 Box::new(
                     row! {
                         vstack! {
-                            Text::new(format!("{} · {}", choice.name, choice.vendor))
-                                .font_size(13.),
-                            theme::caption(format!("{} · {}", choice.library, choice.plugin_id))
+                            Text::new(choice.name.clone()).font_size(13.),
+                            theme::caption(format!("{} · {}", choice.vendor, choice.format()))
                                 .font_size(10.)
                         }
                         .spacing(2.)
@@ -388,7 +448,7 @@ impl Daw {
         let list: AnyView = if count == 0 {
             AnyView::new(
                 theme::caption(if installed == 0 {
-                    "No effects found. Install them in the CLAP folder or set CLAP_PATH."
+                    "No effects found. Install CLAP plug-ins or, on macOS, Audio Units."
                 } else {
                     "No effect has this name or vendor."
                 })
@@ -427,7 +487,7 @@ impl Daw {
         }
         content.push(Box::new(error_text(self.dialog_error.clone(), width - 48.)));
         AnyView::new(sheet(
-            "Installed CLAP effects",
+            "Installed effects",
             "Stereo audio effects for this system. Choose one to add it to the channel.",
             content,
             vec![
@@ -528,7 +588,11 @@ impl Daw {
         content.push(Box::new(error_text(self.dialog_error.clone(), width - 48.)));
         AnyView::new(sheet(
             &plugin.name,
-            "CLAP · parameters",
+            if plugin.is_audio_unit() {
+                "Audio Unit · parameters"
+            } else {
+                "CLAP · parameters"
+            },
             content,
             vec![
                 self.dialog_button("Cancel", |s| s.dialog.set(Dialog::None), false),
@@ -543,7 +607,7 @@ impl Daw {
     }
 
     /// The keys of the window, which rest while text is being edited.
-    fn with_shortcuts(&self, content: AnyView) -> AnyView {
+    pub(super) fn with_shortcuts(&self, content: AnyView) -> AnyView {
         let plain = |key: KeyCode| (Shortcut::key(key), key, KeyModifiers::default());
         let shifted = |key: KeyCode| {
             (
@@ -567,16 +631,23 @@ impl Daw {
                 },
             )
         };
-        let mut keys = vec![
+        let keys = vec![
+            primary('v', false),
             primary('s', false),
             primary('s', true),
             primary('o', false),
             primary('i', false),
-            primary('e', false),
+            primary('b', false),
+            primary('r', false),
+            primary('t', false),
+            primary('u', false),
             primary('z', false),
             primary('z', true),
             primary('y', false),
             primary('d', false),
+            primary('a', false),
+            primary('c', false),
+            primary('x', false),
             plain(KeyCode::Space),
             plain(KeyCode::Home),
             plain(KeyCode::Escape),
@@ -586,14 +657,19 @@ impl Daw {
             plain(KeyCode::Down),
             plain(KeyCode::Left),
             plain(KeyCode::Right),
+            plain(KeyCode::Char('a')),
             plain(KeyCode::Char('s')),
             plain(KeyCode::Char('c')),
             plain(KeyCode::Char('m')),
             plain(KeyCode::Char('x')),
             plain(KeyCode::Char('e')),
             plain(KeyCode::Char('i')),
-            plain(KeyCode::Char('1')),
-            plain(KeyCode::Char('2')),
+            plain(KeyCode::Char('k')),
+            plain(KeyCode::Char('t')),
+            plain(KeyCode::Char(',')),
+            plain(KeyCode::Char('.')),
+            plain(KeyCode::Enter),
+            plain(KeyCode::Char('z')),
             plain(KeyCode::Char('=')),
             plain(KeyCode::Char('+')),
             shifted(KeyCode::Char('+')),
@@ -602,9 +678,6 @@ impl Daw {
             plain(KeyCode::Char('f')),
             plain(KeyCode::F(9)),
         ];
-        if self.panel_visible.get() && self.panel_mode() == lower_panel::PanelTab::Editor {
-            keys.push(primary('v', false));
-        }
         let mut view = content;
         for (shortcut, keycode, modifiers) in keys {
             let s = self.clone();
@@ -632,6 +705,8 @@ impl Daw {
         let (value, level, picker, editor) =
             (self.clone(), self.clone(), self.clone(), self.clone());
         let working = self.clone();
+        let parameters = self.clone();
+        let export = self.clone();
         let close = self.clone();
         AnyView::new(
             content
@@ -649,6 +724,11 @@ impl Daw {
                     move || help.help_sheet(),
                 )
                 .presentation_label("Keyboard and editing")
+                .sheet(
+                    self.dialog_matches(|d| matches!(d, Dialog::ExportFormat)),
+                    move || export.export_format_sheet(),
+                )
+                .presentation_label("Export mixdown")
                 .sheet(
                     self.dialog_matches(|d| matches!(d, Dialog::Native(_))),
                     move || native.native_sheet(),
@@ -673,6 +753,10 @@ impl Daw {
                     move || picker.clap_picker_sheet(),
                 )
                 .sheet(
+                    self.dialog_matches(|d| matches!(d, Dialog::ParameterPicker(..))),
+                    move || parameters.parameter_picker_sheet(),
+                )
+                .sheet(
                     self.dialog_matches(|d| matches!(d, Dialog::ClapEditor(..))),
                     move || editor.clap_editor_sheet(),
                 )
@@ -682,6 +766,14 @@ impl Daw {
                 .presentation_label("Working")
                 .toasts(self.toasts.clone()),
         )
+    }
+}
+
+pub(super) fn depth_name(depth: SampleDepth) -> &'static str {
+    match depth {
+        SampleDepth::Int16 => "16-bit",
+        SampleDepth::Int24 => "24-bit",
+        SampleDepth::Float32 => "32-bit float",
     }
 }
 

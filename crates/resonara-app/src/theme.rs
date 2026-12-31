@@ -5,22 +5,30 @@
 //! palette has no name for are defined here.
 use scarlet_ui::prelude::*;
 
-/// Height of one track row in the arrangement.
+/// Height of one track row in the arrangement, unless it is changed.
 pub const ROW: f32 = 76.;
+/// The lowest row still has room for the controls of the track.
+pub const ROW_MIN: f32 = 52.;
+pub const ROW_MAX: f32 = 320.;
 /// Width of the track header column beside the timeline.
 pub const HEADER: f32 = 216.;
-/// Height of the ruler above the timeline.
-pub const RULER: f32 = 30.;
+/// Height of the ruler above the timeline: the cycle, the positions and the ticks.
+pub const RULER: f32 = 42.;
+/// Height of the upper part of the ruler, which is for the cycle.
+pub const CYCLE: f32 = 14.;
 /// Width of one channel strip in the mixer.
-pub const STRIP: f32 = 96.;
+pub const STRIP: f32 = 100.;
 /// Height of the parts of a channel strip that are not its fader.
 pub const STRIP_OVERHEAD: f32 = 150.;
-pub const FADER_MIN_HEIGHT: f32 = 150.;
-pub const FADER_MAX_HEIGHT: f32 = 240.;
+/// Length of every gain fader.
+pub const FADER_HEIGHT: f32 = 180.;
 /// Height of the tab bar above the mixer and the editor.
 pub const PANE_BAR: f32 = 36.;
-pub const MIXER_MIN_HEIGHT: f32 = PANE_BAR + STRIP_OVERHEAD + FADER_MIN_HEIGHT;
-pub const MIXER_MAX_HEIGHT: f32 = PANE_BAR + STRIP_OVERHEAD + FADER_MAX_HEIGHT;
+/// Height of the lower pane, whatever it shows: at least, and to begin with.
+pub const PANE_MIN: f32 = 220.;
+pub const PANE_START: f32 = 430.;
+/// What the arrangement keeps above the lower pane.
+pub const ARRANGE_MIN: f32 = 130.;
 /// Gap around the floating panels of the window.
 pub const GAP: f32 = 8.;
 /// Radius of a floating panel, the role of a surface that holds a pane.
@@ -55,16 +63,14 @@ pub fn level_fill(palette: &ColorPalette, enabled: bool) -> Color {
         .with_opacity(if enabled { 0.5 } else { 0.2 })
 }
 
-/// The level of a meter: safe, loud and clipping.
-pub fn meter_color(peak: f32) -> SystemColor {
-    if peak >= 1. {
-        SystemColor::Error
-    } else if peak > 0.7 {
-        SystemColor::Warning
-    } else {
-        SystemColor::Success
-    }
-}
+/// The colours along a meter, from the top down, at their levels in decibels.
+/// They belong to the place, not to the level that is reached; an overload is
+/// told by the mark above the meter alone.
+pub const METER_SCALE: [(f32, SystemColor); 3] = [
+    (0., SystemColor::Orange),
+    (-6., SystemColor::Yellow),
+    (-18., SystemColor::Green),
+];
 
 /// Text for a label beside a control.
 pub fn label(text: impl Into<String>) -> Text {
@@ -173,9 +179,13 @@ mod tests {
     }
 
     #[test]
-    fn meter_levels_change_color_at_loud_and_clipping() {
-        assert_eq!(meter_color(0.5), SystemColor::Success);
-        assert_eq!(meter_color(0.8), SystemColor::Warning);
-        assert_eq!(meter_color(1.), SystemColor::Error);
+    fn meter_colors_run_down_from_full_scale_and_never_claim_an_overload() {
+        assert_eq!(METER_SCALE[0].0, 0.);
+        assert!(METER_SCALE.windows(2).all(|pair| pair[0].0 > pair[1].0));
+        assert!(
+            METER_SCALE
+                .iter()
+                .all(|(_, color)| *color != SystemColor::Error)
+        );
     }
 }

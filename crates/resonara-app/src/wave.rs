@@ -362,7 +362,7 @@ pub fn tick_step(span: f64) -> f64 {
 pub fn base(
     track: &Track,
     index: usize,
-    selected: Option<usize>,
+    selected: &[usize],
     width: f32,
     height: f32,
     offset: f64,
@@ -385,7 +385,7 @@ pub fn base(
 pub(crate) fn vertices(
     track: &Track,
     index: usize,
-    selected: Option<usize>,
+    selected: &[usize],
     width: f32,
     height: f32,
     offset: f64,
@@ -407,14 +407,18 @@ pub(crate) fn vertices(
         }
     }
     rect(0., h - 1., width, 1., colors.grid);
-    let mute = track.mute;
+    // Automation can let the track be heard all the same.
+    let mute = track.mute
+        && track
+            .automation(resonara_core::AutomationTarget::Mute)
+            .is_none();
     for (ci, c) in track.clips.iter().enumerate() {
         let Some(projection) = project_clip(c, width, offset, span, rate) else {
             continue;
         };
         let a = projection.left;
         let b = projection.right;
-        let active = selected == Some(ci);
+        let active = selected.contains(&ci);
         let tint = colors.track(index, mute);
         let bg = mix(colors.background, tint, 0.16);
         let clip_bottom = h - 7.;

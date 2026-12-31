@@ -5,8 +5,9 @@
 use crate::Result;
 use resonara_clap::{HostPlugin, PluginOwner, RealtimePlugin};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Mutex;
 mod catalog;
 pub use catalog::{ClapCatalog, ClapChoice, scan_installed};
 
@@ -14,6 +15,11 @@ pub const BUNDLED_GAIN_LIBRARY: &str = "resonara-gain.clap";
 pub const BUNDLED_GAIN_ID: &str = "org.resonara.gain";
 pub const BUNDLED_FREEVERB_LIBRARY: &str = "resonara-freeverb.clap";
 pub const BUNDLED_FREEVERB_ID: &str = "org.resonara.freeverb";
+pub const BUNDLED_SYNTH_LIBRARY: &str = "resonara-synth.clap";
+pub const BUNDLED_SYNTH_ID: &str = "org.resonara.synth";
+/// In place of a library: the plug-in is an Audio Unit, found by its identity
+/// in the registry of macOS.
+pub const AUDIO_UNIT_LIBRARY: &str = "AudioUnit";
 pub const MAX_STATE_BYTES: usize = 1024 * 1024;
 pub const MAX_PROJECT_STATE_BYTES: usize = 16 * MAX_STATE_BYTES;
 pub const MAX_PARAMETERS: usize = 1024;
@@ -79,11 +85,17 @@ impl ClapInsert {
         }
         Ok(())
     }
+    pub fn is_audio_unit(&self) -> bool {
+        self.library == AUDIO_UNIT_LIBRARY
+    }
     pub fn is_bundled_gain(&self) -> bool {
         self.library == BUNDLED_GAIN_LIBRARY && self.plugin_id == BUNDLED_GAIN_ID
     }
     pub fn is_bundled_freeverb(&self) -> bool {
         self.library == BUNDLED_FREEVERB_LIBRARY && self.plugin_id == BUNDLED_FREEVERB_ID
+    }
+    pub fn is_bundled_synth(&self) -> bool {
+        self.library == BUNDLED_SYNTH_LIBRARY && self.plugin_id == BUNDLED_SYNTH_ID
     }
 }
 
@@ -161,10 +173,37 @@ fn bundled_path(library: &str, override_name: &str) -> Result<PathBuf> {
 /// Cheap UI availability hint only. An existing file can still fail ABI/state
 /// validation during preparation; `Controls::unavailable_plugins` reports that.
 pub fn is_available(insert: &ClapInsert) -> bool {
+    if insert.is_audio_unit() {
+        return audio_unit_installed(&insert.plugin_id);
+    }
     library_path(insert).is_ok()
 }
 
+#[cfg(target_os = "macos")]
+fn audio_unit_installed(id: &str) -> bool {
+    resonara_clap::au::is_installed(id)
+}
+#[cfg(not(target_os = "macos"))]
+fn audio_unit_installed(_: &str) -> bool {
+    false
+}
+#[cfg(target_os = "macos")]
+fn load_audio_unit(id: &str) -> Result<HostPlugin> {
+    Ok(HostPlugin::load_audio_unit(id)?)
+}
+#[cfg(not(target_os = "macos"))]
+fn load_audio_unit(_: &str) -> Result<HostPlugin> {
+    Err("Audio Units are available on macOS only".into())
+}
+
 fn library_path(insert: &ClapInsert) -> Result<PathBuf> {
+    if insert.library == BUNDLED_SYNTH_LIBRARY {
+        return if insert.is_bundled_synth() {
+            bundled_path(BUNDLED_SYNTH_LIBRARY, "RESONARA_SYNTH_LIBRARY")
+        } else {
+            Err("Unknown bundled CLAP identity".into())
+        };
+    }
     if insert.library == BUNDLED_FREEVERB_LIBRARY {
         return if insert.is_bundled_freeverb() {
             bundled_path(BUNDLED_FREEVERB_LIBRARY, "RESONARA_FREEVERB_LIBRARY")
@@ -185,10 +224,15 @@ fn library_path(insert: &ClapInsert) -> Result<PathBuf> {
 
 fn load_inactive(insert: &ClapInsert) -> Result<HostPlugin> {
     insert.validate()?;
-    let mut host = HostPlugin::load(&library_path(insert)?, Some(&insert.plugin_id))?;
+    let mut host = if insert.is_audio_unit() {
+        load_audio_unit(&insert.plugin_id)?
+    } else {
+        HostPlugin::load(&library_path(insert)?, Some(&insert.plugin_id))?
+    };
     // Even an empty blob must be accepted by the effect. Never silently turn
     // a missing/corrupt saved state into a default-sounding successful export.
     host.load_state(&insert.state)?;
+    remember_sidechain(insert, &host);
     Ok(host)
 }
 
@@ -219,7 +263,25 @@ fn snapshot(host: &mut HostPlugin, library: &str) -> Result<ClapInsert> {
         parameters,
     };
     insert.validate()?;
+    remember_sidechain(&insert, host);
     Ok(insert)
+}
+
+/// Which plug-ins have a side-chain input, as far as they have been loaded.
+static SIDECHAINS: Mutex<BTreeMap<(String, String), bool>> = Mutex::new(BTreeMap::new());
+fn remember_sidechain(insert: &ClapInsert, host: &HostPlugin) {
+    SIDECHAINS.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        (insert.library.clone(), insert.plugin_id.clone()),
+        host.has_sidechain(),
+    );
+}
+/// Whether the plug-in has a side-chain input; None before it was first loaded.
+pub fn has_sidechain(insert: &ClapInsert) -> Option<bool> {
+    SIDECHAINS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(insert.library.clone(), insert.plugin_id.clone()))
+        .copied()
 }
 
 /// Inspect the bundled effect on the calling control thread, including its
@@ -234,9 +296,19 @@ pub fn load_bundled_freeverb() -> Result<ClapInsert> {
     snapshot(&mut host, BUNDLED_FREEVERB_LIBRARY)
 }
 
+pub fn load_bundled_synth() -> Result<ClapInsert> {
+    let path = bundled_path(BUNDLED_SYNTH_LIBRARY, "RESONARA_SYNTH_LIBRARY")?;
+    let mut host = HostPlugin::load(&path, Some(BUNDLED_SYNTH_ID))?;
+    snapshot(&mut host, BUNDLED_SYNTH_LIBRARY)
+}
+
 /// Load a catalog identity on the owner/control thread, with default opaque state.
 pub fn load_installed(choice: &ClapChoice) -> Result<ClapInsert> {
-    let mut host = HostPlugin::load(&catalog::resolve(&choice.library)?, Some(&choice.plugin_id))?;
+    let mut host = if choice.library == AUDIO_UNIT_LIBRARY {
+        load_audio_unit(&choice.plugin_id)?
+    } else {
+        HostPlugin::load(&catalog::resolve(&choice.library)?, Some(&choice.plugin_id))?
+    };
     snapshot(&mut host, &choice.library)
 }
 
@@ -255,12 +327,25 @@ pub fn set_parameters(insert: &ClapInsert, values: &[(u32, f64)]) -> Result<Clap
     snapshot(&mut host, &insert.library)
 }
 
+/// Where a plug-in is used in the graph.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Role {
+    Effect,
+    Instrument,
+}
 pub(crate) fn activate(
     insert: &ClapInsert,
+    role: Role,
     sample_rate: u32,
     quantum: usize,
+    sidechain: bool,
 ) -> Result<(PluginOwner, RealtimePlugin)> {
-    Ok(load_inactive(insert)?.activate(sample_rate as f64, quantum)?)
+    let mut host = load_inactive(insert)?;
+    host.connect_sidechain(sidechain)?;
+    if host.descriptor().is_instrument() != (role == Role::Instrument) {
+        return Err("CLAP plug-in cannot be used in this place".into());
+    }
+    Ok(host.activate(sample_rate as f64, quantum)?)
 }
 
 /// Main-thread editor for a stopped/bypassed insert. Playback editors instead
@@ -299,10 +384,20 @@ pub(crate) fn snapshot_live(
     owner: &PluginOwner,
     previous: &ClapInsert,
     force: bool,
+    automated: impl Fn(u32) -> bool,
 ) -> Result<Option<ClapInsert>> {
+    let announced = owner.has_changed();
     let Some((values, state)) = owner.editor_snapshot(force)? else {
         return Ok(None);
     };
+    // Where automation has moved a parameter is not an edit.
+    let mut moved = values.iter().filter(|(id, value)| {
+        let known = previous.parameters.iter().find(|p| p.id == *id);
+        known.is_some_and(|parameter| parameter.value != *value)
+    });
+    if !announced && moved.clone().count() > 0 && moved.all(|(id, _)| automated(*id)) {
+        return Ok(None);
+    }
     let mut insert = previous.clone();
     insert.state = state;
     for parameter in &mut insert.parameters {

@@ -1,56 +1,132 @@
 //! Native CLAP editors are serviced on the application main thread, beside SGFX.
 use super::*;
-use resonara_core::InsertKind;
+use resonara_core::{WindowChoice, live::PluginSlot};
 
 impl Daw {
-    fn flattened_insert(&self, target: RoutingTarget, slot: usize) -> Option<usize> {
+    fn insert_slot(&self, target: RoutingTarget, slot: usize) -> Option<PluginSlot> {
         let m = self.model.borrow();
-        let channel = match target {
-            RoutingTarget::Track(index) if index < m.project.tracks.len() => index,
-            RoutingTarget::Bus(id) => {
-                m.project.tracks.len() + m.project.buses.iter().position(|b| b.id == id)?
-            }
-            _ => return None,
-        };
+        let channel = target.channel(&m.project)?;
         let routing = target.get(&m.project)?;
         if slot >= routing.inserts.len() {
             return None;
         }
-        Some(
+        Some(PluginSlot::Insert(
             m.project
-                .tracks
-                .iter()
-                .map(|t| &t.routing)
-                .chain(m.project.buses.iter().map(|b| &b.routing))
+                .channel_routings()
                 .take(channel)
                 .map(|r| r.inserts.len())
                 .sum::<usize>()
                 + slot,
-        )
+        ))
+    }
+    /// The channel and the place of an insert.
+    fn insert_target(&self, slot: PluginSlot) -> Option<(RoutingTarget, usize)> {
+        let PluginSlot::Insert(mut slot) = slot else {
+            return None;
+        };
+        let m = self.model.borrow();
+        let tracks = m.project.tracks.len();
+        for (channel, routing) in m.project.channel_routings().enumerate() {
+            if slot < routing.inserts.len() {
+                let target = if channel < tracks {
+                    RoutingTarget::Track(channel)
+                } else {
+                    m.project
+                        .buses
+                        .get(channel - tracks)
+                        .map_or(RoutingTarget::Master, |bus| RoutingTarget::Bus(bus.id))
+                };
+                return Some((target, slot));
+            }
+            slot -= routing.inserts.len();
+        }
+        None
+    }
+    /// Offer the bypass and the side-chain sources in the window of an insert.
+    fn offer_window_controls(&self, slot: PluginSlot) {
+        let Some((target, index)) = self.insert_target(slot) else {
+            return;
+        };
+        let choices = self.sidechain_choices(target);
+        let m = self.model.borrow();
+        let Some(insert) = target
+            .get(&m.project)
+            .and_then(|routing| routing.inserts.get(index))
+        else {
+            return;
+        };
+        let selected = insert
+            .sidechain
+            .and_then(|current| choices.iter().position(|(source, _)| *source == current))
+            .map_or(0, |place| place + 1);
+        let names: Vec<_> = std::iter::once("None".to_owned())
+            .chain(choices.into_iter().map(|(_, name)| name))
+            .collect();
+        if let Some(audio) = m.audio.as_ref().or(m.retired_audio.as_ref()) {
+            audio
+                .playback()
+                .offer_controls(slot, insert.bypass, &names, selected);
+        }
+    }
+    /// Take a choice made in the title bar of a plug-in window.
+    fn follow_window_choice(&self) {
+        let choice = {
+            let m = self.model.borrow();
+            m.audio
+                .as_ref()
+                .or(m.retired_audio.as_ref())
+                .and_then(|audio| audio.playback().take_choice())
+        };
+        let Some((slot, choice)) = choice else {
+            return;
+        };
+        let Some((target, index)) = self.insert_target(slot) else {
+            return;
+        };
+        match choice {
+            WindowChoice::Bypass(bypassed) => {
+                let current = target
+                    .get(&self.model.borrow().project)
+                    .and_then(|routing| routing.inserts.get(index))
+                    .map(|insert| insert.bypass);
+                if current == Some(!bypassed) {
+                    self.toggle_insert(target, index);
+                }
+            }
+            WindowChoice::Source(choice, place) => {
+                let source = match choice.checked_sub(1) {
+                    None => None,
+                    Some(choice) => match self.sidechain_choices(target).get(choice) {
+                        Some((source, _)) => Some(*source),
+                        None => return,
+                    },
+                };
+                // The graph is prepared again, and the window returns to its place.
+                self.set_sidechain(target, index, source);
+                if self.open_plugin_editor(slot) {
+                    let m = self.model.borrow();
+                    if let Some(audio) = m.audio.as_ref().or(m.retired_audio.as_ref()) {
+                        audio.playback().place_editor(slot, place);
+                    }
+                }
+            }
+        }
     }
     pub(super) fn open_native_editor(&self, target: RoutingTarget, slot: usize) -> bool {
+        self.insert_slot(target, slot)
+            .is_some_and(|slot| self.open_plugin_editor(slot))
+    }
+    /// The plug-in's own editor, or `false` when it has none.
+    pub(super) fn open_plugin_editor(&self, slot: PluginSlot) -> bool {
         #[cfg(not(any(target_os = "macos", target_os = "scarlet")))]
         {
-            let _ = (target, slot);
+            let _ = slot;
             return false;
         }
         #[cfg(any(target_os = "macos", target_os = "scarlet"))]
         {
             self.close_inactive_editor();
-            let Some(index) = self.flattened_insert(target, slot) else {
-                return false;
-            };
-            let insert = target
-                .get(&self.model.borrow().project)
-                .and_then(|r| r.inserts.get(slot))
-                .cloned();
-            if !matches!(
-                insert,
-                Some(resonara_core::Insert {
-                    kind: InsertKind::Clap { .. },
-                    ..
-                })
-            ) {
+            if slot.get(&self.model.borrow().project).is_none() {
                 return false;
             }
             let mut created_session = false;
@@ -72,13 +148,18 @@ impl Daw {
                     .as_ref()
                     .or(m.retired_audio.as_ref())
                     .unwrap()
-                    .open_editor(index)
+                    .open_editor(slot)
             };
             if created_session && !matches!(result, Ok(true)) {
                 self.model.borrow_mut().retired_audio = None;
             }
             match result {
-                Ok(opened) => opened,
+                Ok(opened) => {
+                    if opened {
+                        self.offer_window_controls(slot);
+                    }
+                    opened
+                }
                 Err(error) => {
                     self.fail(format!("Plug-in GUI unavailable: {error}"));
                     false
@@ -87,6 +168,9 @@ impl Daw {
         }
     }
     pub(super) fn poll_native_editors(&self, force: bool) {
+        if !force {
+            self.follow_window_choice();
+        }
         if self.native_edit_group.get() && self.native_edit_time.get().elapsed().as_millis() >= 300
         {
             self.native_edit_group.set(false);
@@ -127,9 +211,9 @@ impl Daw {
             }
         }
         if let Some((target, slot, plugin)) = stopped
-            && let Some(index) = self.flattened_insert(target, slot)
+            && let Some(slot) = self.insert_slot(target, slot)
         {
-            changes.push((index, plugin));
+            changes.push((slot, plugin));
         }
         if closed {
             self.native_editor.borrow_mut().take();
@@ -138,20 +222,9 @@ impl Daw {
             return;
         }
         let mut m = self.model.borrow_mut();
-        let changed = changes.iter().any(|(index, plugin)| {
-            m.project
-                .tracks
-                .iter()
-                .map(|t| &t.routing)
-                .chain(m.project.buses.iter().map(|b| &b.routing))
-                .flat_map(|r| &r.inserts)
-                .nth(*index)
-                .is_some_and(|i| {
-                    i.kind
-                        != (InsertKind::Clap {
-                            plugin: plugin.clone(),
-                        })
-                })
+        let changed = changes.iter().any(|(slot, plugin)| {
+            slot.get(&m.project)
+                .is_some_and(|current| current != plugin)
         });
         if !changed {
             return;
@@ -161,17 +234,9 @@ impl Daw {
             Self::history(&mut m, before, "Plug-in GUI change");
         }
         self.native_edit_time.set(Instant::now());
-        let project = &mut m.project;
-        for (index, plugin) in changes {
-            if let Some(insert) = project
-                .tracks
-                .iter_mut()
-                .map(|t| &mut t.routing)
-                .chain(project.buses.iter_mut().map(|b| &mut b.routing))
-                .flat_map(|r| &mut r.inserts)
-                .nth(index)
-            {
-                insert.kind = InsertKind::Clap { plugin };
+        for (slot, plugin) in changes {
+            if let Some(current) = slot.get_mut(&mut m.project) {
+                *current = plugin;
             }
         }
         drop(m);

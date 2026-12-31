@@ -305,6 +305,8 @@ fn legacy_projects_default_to_stereo_without_guessing_from_equal_samples() {
             mute: false,
             solo: false,
             routing: resonara_core::ChannelRouting::default(),
+            instrument: None,
+            automation: vec![],
         }],
         master: 1.0,
         ..Project::default()

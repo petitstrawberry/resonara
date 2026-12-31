@@ -6,18 +6,31 @@ use resonara_core::{ChannelRouting, Destination, Insert, InsertKind, Send};
 pub(super) enum RoutingTarget {
     Track(usize),
     Bus(BusId),
+    /// The stereo output.
+    Master,
 }
 impl RoutingTarget {
     pub(super) fn get(self, project: &Project) -> Option<&ChannelRouting> {
         match self {
             Self::Track(index) => project.tracks.get(index).map(|t| &t.routing),
             Self::Bus(id) => project.bus(id).map(|b| &b.routing),
+            Self::Master => Some(&project.master_routing),
+        }
+    }
+    /// The place in the order of `Project::channel_routings`.
+    pub(super) fn channel(self, project: &Project) -> Option<usize> {
+        let tracks = project.tracks.len();
+        match self {
+            Self::Track(index) => (index < tracks).then_some(index),
+            Self::Bus(id) => Some(tracks + project.buses.iter().position(|bus| bus.id == id)?),
+            Self::Master => Some(tracks + project.buses.len()),
         }
     }
     pub(super) fn get_mut(self, project: &mut Project) -> Option<&mut ChannelRouting> {
         match self {
             Self::Track(index) => project.tracks.get_mut(index).map(|t| &mut t.routing),
             Self::Bus(id) => project.bus_mut(id).map(|b| &mut b.routing),
+            Self::Master => Some(&mut project.master_routing),
         }
     }
 }
@@ -32,6 +45,20 @@ pub(super) struct SendControl {
     pub(super) dragging: State<bool>,
     pub(super) focused: State<bool>,
 }
+/// How a side-chain source is listed; no two sources have the same name.
+pub(super) fn sidechain_name(
+    project: &Project,
+    source: resonara_core::SidechainSource,
+) -> Option<String> {
+    Some(match source {
+        resonara_core::SidechainSource::Track(index) => {
+            format!("{:02} {}", index + 1, project.tracks.get(index)?.name)
+        }
+        resonara_core::SidechainSource::Bus(id) => {
+            format!("Bus {} · {}", id.0, project.bus(id)?.name)
+        }
+    })
+}
 impl Channel {
     pub(super) fn new(id: u64) -> Self {
         Self {
@@ -42,6 +69,11 @@ impl Channel {
             peak: state(id + 6, meter::StereoMeter::default()),
             focused: state(id + 7, false),
             pan_focused: state(id + 8, false),
+            gain_text: state(id + 10, theme::db(1.)),
+            pan_text: state(id + 11, theme::pan(0.)),
+            automation: state(id + 12, resonara_core::AutomationTarget::Volume),
+            lanes: Default::default(),
+            parameter_text: state(id + 13, String::new()),
             dragging_gain: state(id + 3, false),
             dragging_pan: state(id + 4, false),
             canvas: SgfxCanvasHandle::new(),
@@ -57,16 +89,12 @@ impl Channel {
 impl Daw {
     pub(super) fn refresh_bus_channels(m: &mut Model) {
         while m.bus_channels.len() < m.project.buses.len() {
-            let id = 1_000_000 + m.bus_channels.len() as u64 * 10;
+            let id = 1_000_000 + m.bus_channels.len() as u64 * 20;
             m.bus_channels.push(Channel::new(id));
         }
         m.bus_channels.truncate(m.project.buses.len());
         for (channel, bus) in m.bus_channels.iter().zip(&m.project.buses) {
-            channel.gain.set(bus.gain);
-            channel
-                .gain_normalized
-                .set(scale::gain_to_fraction(bus.gain));
-            channel.pan.set(bus.pan);
+            channel.show_level(bus.gain, bus.pan);
         }
     }
     pub(super) fn choose_bus(&self, id: BusId) {
@@ -75,6 +103,7 @@ impl Daw {
         }
         self.finish_mix();
         self.routing_menu.set(None);
+        self.followed_send.set(None);
         let mut m = self.model.borrow_mut();
         if m.project.bus(id).is_some() {
             m.selected_bus = Some(id);
@@ -129,6 +158,7 @@ impl Daw {
                             gain: 0.25,
                             pre_fader: false,
                             enabled: true,
+                            automation: Default::default(),
                         });
                     }
                 }
@@ -249,6 +279,7 @@ impl Daw {
                 gain: 0.25,
                 pre_fader: false,
                 enabled: true,
+                automation: Default::default(),
             });
             Ok(())
         });
@@ -258,6 +289,9 @@ impl Daw {
             routing.inserts.push(Insert {
                 kind,
                 bypass: false,
+                sidechain: None,
+                automation: Default::default(),
+                bypass_automation: Default::default(),
             });
             Ok(())
         });
@@ -280,8 +314,43 @@ impl Daw {
             routing.inserts.insert(to, insert);
             Ok(())
         });
+        self.follow_automated_insert(target, from, Some(to));
+    }
+    /// Whether automation sets a control of a channel. Tells so.
+    fn channel_automated(
+        &self,
+        target: RoutingTarget,
+        automated: resonara_core::AutomationTarget,
+    ) -> bool {
+        matches!(target, RoutingTarget::Track(track) if self.automated(track, automated))
+    }
+    pub(super) fn send_target(&self, target: RoutingTarget, index: usize) -> Option<BusId> {
+        let m = self.model.borrow();
+        Some(target.get(&m.project)?.sends.get(index)?.target)
+    }
+    /// Keep the shown automation with a send that went to another bus.
+    pub(super) fn follow_automated_send(&self, target: RoutingTarget, index: usize, from: BusId) {
+        use resonara_core::AutomationTarget::{SendLevel, SendMute};
+        let (RoutingTarget::Track(track), Some(to)) = (target, self.send_target(target, index))
+        else {
+            return;
+        };
+        if let Some(channel) = self.model.borrow().channels.get(track) {
+            channel.retarget(|target| {
+                Some(match target {
+                    SendLevel(bus) if bus == from => SendLevel(to),
+                    SendMute(bus) if bus == from => SendMute(to),
+                    _ => target,
+                })
+            });
+        }
+        self.refresh(true);
     }
     pub(super) fn toggle_insert(&self, target: RoutingTarget, index: usize) {
+        let bypass = resonara_core::AutomationTarget::Bypass { insert: index };
+        if self.channel_automated(target, bypass) {
+            return;
+        }
         self.routing_edit(target, "Bypass insert", |routing| {
             let insert = routing
                 .inserts
@@ -299,6 +368,17 @@ impl Daw {
             routing.inserts.remove(index);
             Ok(())
         });
+        self.follow_automated_insert(target, index, None);
+    }
+    /// Keep the shown automation with the insert it belongs to.
+    fn follow_automated_insert(&self, target: RoutingTarget, from: usize, to: Option<usize>) {
+        let RoutingTarget::Track(track) = target else {
+            return;
+        };
+        if let Some(channel) = self.model.borrow().channels.get(track) {
+            channel.retarget(|target| automation::follow_insert(target, from, to));
+        }
+        self.refresh(true);
     }
     pub(super) fn edit_insert_value(&self, target: RoutingTarget, index: usize) {
         if self.busy() {
@@ -346,6 +426,7 @@ impl Daw {
         if self.busy() {
             return;
         }
+        self.open_menu_here();
         self.routing_menu
             .set(if self.routing_menu.get() == Some(menu) {
                 None
@@ -374,6 +455,11 @@ impl Daw {
         if !value.is_finite() || self.busy() {
             return;
         }
+        if let Some(bus) = self.send_target(target, index)
+            && self.channel_automated(target, resonara_core::AutomationTarget::SendLevel(bus))
+        {
+            return;
+        }
         let value = value.clamp(0., 2.);
         let mut m = self.model.borrow_mut();
         let Some(previous) = target
@@ -389,6 +475,7 @@ impl Daw {
         let control_index = match target {
             RoutingTarget::Track(track) => m.project.send_control_index(Some(track), None, index),
             RoutingTarget::Bus(bus) => m.project.send_control_index(None, Some(bus), index),
+            RoutingTarget::Master => None,
         };
         if m.mixer_before.is_none() {
             m.mixer_before = Some(Self::snapshot(&m));
@@ -408,6 +495,12 @@ impl Daw {
         self.changed();
     }
     pub(super) fn edit_send(&self, target: RoutingTarget, index: usize, action: SendEdit) {
+        if matches!(action, SendEdit::Enable)
+            && let Some(bus) = self.send_target(target, index)
+            && self.channel_automated(target, resonara_core::AutomationTarget::SendMute(bus))
+        {
+            return;
+        }
         self.routing_edit(target, "Edit send", |routing| {
             let send = routing
                 .sends

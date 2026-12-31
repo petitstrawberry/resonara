@@ -20,6 +20,8 @@ fn track(samples: Vec<[f32; 2]>, gain: f32, pan: f32) -> Track {
         mute: false,
         solo: false,
         routing: resonara_core::ChannelRouting::default(),
+        instrument: None,
+        automation: vec![],
     }
 }
 fn take(peak: &AtomicU32) -> f32 {
@@ -204,6 +206,7 @@ fn master_meter_includes_actual_pre_post_send_return_output_not_dry_track_peaks(
                 processor: Processor::Bus,
             },
         ],
+        sidechains: vec![],
         routes: [
             (1, 2, 1.0),
             (1, 3, 0.5),

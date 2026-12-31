@@ -14,7 +14,7 @@ the existing in-app browser is used on Scarlet.
 
 ## Dependencies and build
 
-ScarletUI is pinned to `ff535a98d6572d8df406933e0027d3034d46d3ad`. The SWS
+ScarletUI is pinned to `042f300d04454330155f63d6dfc3c94d8e7c0a97`. The SWS
 protocol, `sws-client`, `sas-client` and `scarlet-os` all come from the Scarlet
 revision that ScarletUI and SGFX require,
 `b0527aaccc1a08e2e9a7899a5f9302628de9c29a`, so that the application links one

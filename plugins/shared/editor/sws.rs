@@ -1,5 +1,5 @@
 //! Embedded SWS content driven by CLAP host timers; no window/event loop ownership.
-use crate::embedded::Embedded;
+use crate::{PARAMETERS, embedded::Embedded};
 use scarlet_clap_gui::{Input, ParentV1};
 use scarlet_ui::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent};
 pub struct SwsEditor {
@@ -8,7 +8,10 @@ pub struct SwsEditor {
     visible: bool,
 }
 impl SwsEditor {
-    pub fn new(values: [f64; 5], change: impl Fn([f64; 5]) + 'static) -> Option<Self> {
+    pub fn new(
+        values: [f64; PARAMETERS],
+        change: impl Fn([f64; PARAMETERS]) + 'static,
+    ) -> Option<Self> {
         Some(Self {
             content: Embedded::new(values, change)?,
             parent: None,
@@ -31,7 +34,7 @@ impl SwsEditor {
             self.content.pipeline.request_redraw();
         }
     }
-    pub fn sync(&mut self, values: [f64; 5]) {
+    pub fn sync(&mut self, values: [f64; PARAMETERS]) {
         self.content.sync(values);
         let Some(p) = self.parent.filter(|_| self.visible) else {
             return;

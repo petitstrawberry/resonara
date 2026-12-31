@@ -652,7 +652,7 @@ version = "0.1.0"
 [[package]]
 name = "scarlet-scroll-motion"
 version = "0.1.0"
-source = "git+https://github.com/petitstrawberry/scarlet-ui?rev=ff535a98d6572d8df406933e0027d3034d46d3ad#ff535a98d6572d8df406933e0027d3034d46d3ad"
+source = "git+https://github.com/petitstrawberry/scarlet-ui?rev=042f300d04454330155f63d6dfc3c94d8e7c0a97#042f300d04454330155f63d6dfc3c94d8e7c0a97"
 dependencies = [
  "libm",
 ]
@@ -660,7 +660,7 @@ dependencies = [
 [[package]]
 name = "scarlet-ui"
 version = "1.0.0"
-source = "git+https://github.com/petitstrawberry/scarlet-ui?rev=ff535a98d6572d8df406933e0027d3034d46d3ad#ff535a98d6572d8df406933e0027d3034d46d3ad"
+source = "git+https://github.com/petitstrawberry/scarlet-ui?rev=042f300d04454330155f63d6dfc3c94d8e7c0a97#042f300d04454330155f63d6dfc3c94d8e7c0a97"
 dependencies = [
  "scarlet-ui-core",
 ]
@@ -668,7 +668,7 @@ dependencies = [
 [[package]]
 name = "scarlet-ui-core"
 version = "1.0.0"
-source = "git+https://github.com/petitstrawberry/scarlet-ui?rev=ff535a98d6572d8df406933e0027d3034d46d3ad#ff535a98d6572d8df406933e0027d3034d46d3ad"
+source = "git+https://github.com/petitstrawberry/scarlet-ui?rev=042f300d04454330155f63d6dfc3c94d8e7c0a97#042f300d04454330155f63d6dfc3c94d8e7c0a97"
 dependencies = [
  "ab_glyph",
  "bitflags",
@@ -695,7 +695,7 @@ dependencies = [
 [[package]]
 name = "scarlet-ui-icons-tabler"
 version = "1.0.0"
-source = "git+https://github.com/petitstrawberry/scarlet-ui?rev=ff535a98d6572d8df406933e0027d3034d46d3ad#ff535a98d6572d8df406933e0027d3034d46d3ad"
+source = "git+https://github.com/petitstrawberry/scarlet-ui?rev=042f300d04454330155f63d6dfc3c94d8e7c0a97#042f300d04454330155f63d6dfc3c94d8e7c0a97"
 dependencies = [
  "svgtypes",
 ]
@@ -703,7 +703,7 @@ dependencies = [
 [[package]]
 name = "scarlet-ui-macros"
 version = "1.0.0"
-source = "git+https://github.com/petitstrawberry/scarlet-ui?rev=ff535a98d6572d8df406933e0027d3034d46d3ad#ff535a98d6572d8df406933e0027d3034d46d3ad"
+source = "git+https://github.com/petitstrawberry/scarlet-ui?rev=042f300d04454330155f63d6dfc3c94d8e7c0a97#042f300d04454330155f63d6dfc3c94d8e7c0a97"
 dependencies = [
  "proc-macro2",
  "quote",

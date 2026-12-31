@@ -35,7 +35,7 @@ impl Daw {
                 click_count,
                 ..
             }) => self.clip_press(index, *x as f32, *click_count as u32),
-            Event::Mouse(MouseEvent::Moved { x, .. }) => self.clip_drag(*x as f32),
+            Event::Mouse(MouseEvent::Moved { x, .. }) => self.clip_drag(*x as f32, 0, false),
             Event::Mouse(MouseEvent::ButtonReleased {
                 button: MouseButton::Left,
                 ..
@@ -68,7 +68,7 @@ impl TestAudio {
         self.controls = self.playback.controls.clone();
         Ok(())
     }
-    pub fn open_editor(&self, slot: usize) -> Result<bool> {
+    pub fn open_editor(&self, slot: resonara_core::live::PluginSlot) -> Result<bool> {
         self.playback.open_editor(slot)
     }
     pub fn has_open_editors(&self) -> bool {
@@ -93,13 +93,21 @@ impl TestAudio {
         audio.pause();
         Ok(audio)
     }
+    pub fn playback(&self) -> &resonara_core::live::Playback {
+        &self.playback
+    }
     pub fn close_editors(&self) -> Result<()> {
         self.playback.close_editors()
     }
     pub fn poll_plugins(
         &mut self,
         force: bool,
-    ) -> Result<Vec<(usize, resonara_core::plugins::ClapInsert)>> {
+    ) -> Result<
+        Vec<(
+            resonara_core::live::PluginSlot,
+            resonara_core::plugins::ClapInsert,
+        )>,
+    > {
         self.playback.poll_plugins(force)
     }
     pub fn collect_retired(&mut self) {
@@ -150,6 +158,8 @@ pub(super) fn project() -> Project {
                 mute: false,
                 solo: false,
                 routing: Default::default(),
+                instrument: None,
+                automation: vec![],
             })
             .collect(),
         ..Project::default()
@@ -331,6 +341,9 @@ fn playing_failed_edits_and_empty_history_leave_audio_untouched() {
             .push(resonara_core::Insert {
                 kind: resonara_core::InsertKind::Delay { frames: 0 },
                 bypass: false,
+                sidechain: None,
+                automation: Default::default(),
+                bypass_automation: Default::default(),
             });
         Ok(())
     });
@@ -364,21 +377,13 @@ fn playing_missing_plugin_edit_warns_and_bypass_keeps_audio_running() {
             },
         },
     );
-    assert!(
-        s.status
-            .get()
-            .contains("1 unavailable CLAP insert(s) bypassed")
-    );
+    assert!(s.status.get().contains("1 unavailable plug-in(s) bypassed"));
     assert_playback_advances(&s, 1700);
     s.toggle_insert(RoutingTarget::Track(0), 0);
     assert!(!s.status.get().contains("unavailable"));
     assert_playback_advances(&s, 31);
     s.undo(false);
-    assert!(
-        s.status
-            .get()
-            .contains("1 unavailable CLAP insert(s) bypassed")
-    );
+    assert!(s.status.get().contains("1 unavailable plug-in(s) bypassed"));
     assert_playback_advances(&s, 31);
 }
 
@@ -1010,7 +1015,7 @@ fn spectrum_gain_and_peak_scales_match_independent_reference_anchors() {
         (-3., 0.933),
         (0., 1.),
     ];
-    assert_eq!(crate::scale::GAIN_SCALE, gain);
+    assert_eq!(resonara_core::fader::GAIN_SCALE, gain);
     assert_eq!(crate::scale::PEAK_SCALE, peak);
     for (curve, anchors) in [
         (
@@ -1676,7 +1681,7 @@ fn waveform_vertices_draw_true_stereo_lanes_and_one_mono_lane_at_each_height() {
             let vertices = wave::vertices(
                 &clip_track,
                 0,
-                None,
+                &[],
                 64.,
                 height,
                 0.,
@@ -1717,7 +1722,7 @@ fn waveform_vertices_draw_true_stereo_lanes_and_one_mono_lane_at_each_height() {
             let mesh = wave::base(
                 &clip_track,
                 0,
-                None,
+                &[],
                 64.,
                 height,
                 0.,
@@ -2074,7 +2079,7 @@ fn selected_waveform_draws_trim_handles_only_at_real_visible_clip_endpoints() {
                 let vertices = wave::vertices(
                     &track,
                     0,
-                    selected,
+                    selected.as_slice(),
                     width,
                     height,
                     offset,
@@ -3083,7 +3088,7 @@ fn metronome_empty_transport_and_live_toggle_keep_audio_and_project_state() {
     let s = Daw::new(Project::default());
     let before = s.model.borrow().project.clone();
     assert!(s.handle_key(KeyEvent::Pressed {
-        keycode: KeyCode::Char('c'),
+        keycode: KeyCode::Char('k'),
         modifiers: KeyModifiers::default()
     }));
     assert!(s.metronome.get());
@@ -3504,7 +3509,10 @@ fn routing_add_bus_budget_failure_keeps_project_and_history_clean() {
     project.tracks[0].routing.inserts = vec![
         Insert {
             kind: InsertKind::Gain { gain: 1. },
-            bypass: false
+            bypass: false,
+            sidechain: None,
+            automation: Default::default(),
+            bypass_automation: Default::default(),
         };
         4090
     ];
@@ -3577,12 +3585,7 @@ fn insert_context_keyboard_moves_removes_and_undoes_without_hidden_controls() {
     s.add_insert(target, InsertKind::Gain { gain: 0.5 });
     s.add_insert(target, InsertKind::Delay { frames: 12 });
     let before = Daw::snapshot(&s.model.borrow());
-    s.open_insert_actions(target, 1);
-    s.menu_choice.set(2);
-    s.handle_key(KeyEvent::Pressed {
-        keycode: KeyCode::Enter,
-        modifiers: KeyModifiers::default(),
-    });
+    s.insert_action(target, 1, 2);
     assert!(matches!(
         s.model.borrow().project.tracks[0].routing.inserts[0].kind,
         InsertKind::Delay { .. }
@@ -3590,7 +3593,6 @@ fn insert_context_keyboard_moves_removes_and_undoes_without_hidden_controls() {
     assert!(s.dialog.get() == Dialog::None);
     s.undo(false);
     assert_snapshot(&s.model.borrow(), &before);
-    s.open_insert_actions(target, 1);
     s.insert_action(target, 1, 4);
     assert_eq!(s.model.borrow().project.tracks[0].routing.inserts.len(), 1);
     s.undo(false);
@@ -3859,6 +3861,9 @@ fn clap_bypass_preserves_editor_session_while_stopped_and_playing() {
             plugin: resonara_core::plugins::load_bundled_gain().unwrap(),
         },
         bypass: true,
+        sidechain: None,
+        automation: Default::default(),
+        bypass_automation: Default::default(),
     });
     let app = Daw::new(p);
     let mut audio = TestAudio::start_paused(&app.model.borrow().project).unwrap();

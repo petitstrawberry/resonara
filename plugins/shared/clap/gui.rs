@@ -1,11 +1,11 @@
 //! CLAP-owned GUI. Only the main thread accesses GUI objects; DSP sees atomics.
 use super::*;
+#[cfg(target_os = "macos")]
+use crate::editor::cocoa::CocoaEditor as Editor;
+#[cfg(target_os = "scarlet")]
+use crate::editor::sws::SwsEditor as Editor;
 use alloc::boxed::Box;
 use clap_sys::ext::{gui::*, timer_support::*};
-#[cfg(target_os = "macos")]
-use resonara_freeverb_editor::cocoa::CocoaEditor as Editor;
-#[cfg(target_os = "scarlet")]
-use resonara_freeverb_editor::sws::SwsEditor as Editor;
 #[cfg(target_os = "macos")]
 const API: &CStr = c"cocoa";
 #[cfg(target_os = "scarlet")]
@@ -117,8 +117,8 @@ unsafe extern "C" fn size(p: *const clap_plugin, w: *mut u32, h: *mut u32) -> bo
         return false;
     }
     unsafe {
-        *w = resonara_freeverb_editor::WIDTH;
-        *h = resonara_freeverb_editor::HEIGHT;
+        *w = crate::editor::WIDTH;
+        *h = crate::editor::HEIGHT;
     }
     true
 }

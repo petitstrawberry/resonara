@@ -35,12 +35,24 @@ pub(super) enum Command {
     Start,
     Metronome,
     Follow,
+    Automation,
     Inspector,
     Mixer,
     Editor,
     ZoomIn,
     ZoomOut,
     Fit,
+    ZoomRange,
+    MixerWindow,
+    TallerTracks,
+    LowerTracks,
+    Cycle,
+    CycleRegions,
+    Repeat,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
     Help,
 }
 
@@ -80,7 +92,7 @@ pub(super) fn menu_bar() -> MenuBarModel {
                 item(SaveAs, "Save As…", Some("Cmd+Shift+S")),
                 MenuEntry::Separator,
                 item(Import, "Import Audio…", Some("Cmd+I")),
-                item(Export, "Export Mixdown…", Some("Cmd+E")),
+                item(Export, "Export Mixdown…", Some("Cmd+B")),
             ],
         ),
         menu(
@@ -90,8 +102,14 @@ pub(super) fn menu_bar() -> MenuBarModel {
                 item(Undo, "Undo", None),
                 item(Redo, "Redo", None),
                 MenuEntry::Separator,
-                item(Split, "Split at Playhead", None),
-                item(DeleteRegion, "Delete Region", None),
+                item(Cut, "Cut", None),
+                item(Copy, "Copy", None),
+                item(Paste, "Paste at Playhead", None),
+                item(DeleteRegion, "Delete", None),
+                item(SelectAll, "Select All", None),
+                MenuEntry::Separator,
+                item(Split, "Split at Playhead", Some("Cmd+T")),
+                item(Repeat, "Repeat Regions", Some("Cmd+R")),
             ],
         ),
         menu(
@@ -115,6 +133,8 @@ pub(super) fn menu_bar() -> MenuBarModel {
                 item(Play, "Play or Stop", None),
                 item(Start, "Return to Start", None),
                 MenuEntry::Separator,
+                item(Cycle, "Cycle", None),
+                item(CycleRegions, "Set Cycle to Regions", Some("Cmd+U")),
                 item(Metronome, "Metronome", None),
                 item(Follow, "Follow Playhead", None),
             ],
@@ -125,11 +145,17 @@ pub(super) fn menu_bar() -> MenuBarModel {
             vec![
                 item(Inspector, "Inspector", Some("Cmd+Option+I")),
                 item(Mixer, "Mixer", Some("Cmd+Option+X")),
+                item(MixerWindow, "Mixer in a Window", Some("Cmd+2")),
                 item(Editor, "Region Editor", Some("Cmd+Option+E")),
+                item(Automation, "Automation", None),
                 MenuEntry::Separator,
                 item(ZoomIn, "Zoom In", Some("Cmd+=")),
                 item(ZoomOut, "Zoom Out", Some("Cmd+-")),
                 item(Fit, "Fit Project", Some("Cmd+0")),
+                item(ZoomRange, "Zoom to Selection", None),
+                MenuEntry::Separator,
+                item(TallerTracks, "Taller Tracks", Some("Cmd+Down")),
+                item(LowerTracks, "Lower Tracks", Some("Cmd+Up")),
             ],
         ),
         menu(
@@ -164,11 +190,24 @@ impl Daw {
             Command::Save => self.save(),
             Command::SaveAs => self.open_dialog(FileAction::Save),
             Command::Import => self.open_dialog(FileAction::Import),
-            Command::Export => self.open_dialog(FileAction::Export),
+            Command::Export => self.dialog_for_export(),
             Command::Undo => self.undo(false),
             Command::Redo => self.undo(true),
             Command::Split => self.split(),
-            Command::DeleteRegion => self.delete(false),
+            Command::Repeat => self.repeat_selection(),
+            Command::DeleteRegion => self.delete_selection(),
+            Command::Cut => self.cut_selection(),
+            Command::Copy => {
+                self.copy_selection();
+            }
+            Command::Paste => self.paste_selection(),
+            Command::SelectAll => self.select_everything(),
+            Command::Cycle => self.toggle_cycle(),
+            Command::CycleRegions => self.cycle_selection(),
+            Command::MixerWindow => self.open_mixer_window(),
+            Command::ZoomRange => self.zoom_selection(),
+            Command::TallerTracks => self.scale_rows(1.25),
+            Command::LowerTracks => self.scale_rows(0.8),
             Command::AddTrack => {
                 let any = !self.model.borrow().project.tracks.is_empty();
                 self.add_track(any.then_some(selected));
@@ -183,6 +222,7 @@ impl Daw {
             Command::Start => self.seek(0.),
             Command::Metronome => self.toggle_metronome(),
             Command::Follow => self.toggle_follow(),
+            Command::Automation => self.toggle_automation(),
             Command::Inspector => self.inspector.set(!self.inspector.get()),
             Command::Mixer => self.toggle_panel(lower_panel::PanelTab::Mixer),
             Command::Editor => self.toggle_panel(lower_panel::PanelTab::Editor),
@@ -224,6 +264,7 @@ impl Daw {
         let message = match label {
             "Delete track" => "Track deleted",
             "Delete region" => "Region deleted",
+            "Delete regions" => "Regions deleted",
             "Delete bus and repair routes" => "Aux deleted",
             "Remove insert" => "Insert removed",
             "Remove send" => "Send removed",
@@ -246,12 +287,13 @@ impl Daw {
         }
         // Plugin windows know their insert by the place of its track.
         self.close_native_editors();
+        let lanes = self.take_lanes();
         self.edit("Move track", |m| {
-            let track = m.project.tracks.remove(from);
-            m.project.tracks.insert(to, track);
+            m.project.move_track(from, to);
             m.selected = place_after_move(m.selected, from, to);
             Ok(())
         });
+        self.place_lanes(&lanes, |i| Some(place_after_move(i, to, from)));
     }
 
     /// Whether files over the window could be imported now.
@@ -327,6 +369,6 @@ mod tests {
                 check(entry, &mut seen);
             }
         }
-        assert_eq!(seen.len(), 26);
+        assert_eq!(seen.len(), 38);
     }
 }

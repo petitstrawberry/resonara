@@ -7,12 +7,13 @@ log = "=0.4.34"
 resonara-core = { path = "../resonara-core" }
 resonara-platform = { path = "../resonara-platform" }
 [target.'cfg(not(target_os = "scarlet"))'.dependencies]
-scarlet-ui = { git = "https://github.com/petitstrawberry/scarlet-ui", rev = "ff535a98d6572d8df406933e0027d3034d46d3ad", default-features = false, features = ["std", "platform-winit"] }
+scarlet-ui = { git = "https://github.com/petitstrawberry/scarlet-ui", rev = "042f300d04454330155f63d6dfc3c94d8e7c0a97", default-features = false, features = ["std", "platform-winit"] }
 
 [target.'cfg(target_os = "scarlet")'.dependencies]
-scarlet-ui = { git = "https://github.com/petitstrawberry/scarlet-ui", rev = "ff535a98d6572d8df406933e0027d3034d46d3ad", default-features = false, features = ["std", "platform-sws"] }
+scarlet-ui = { git = "https://github.com/petitstrawberry/scarlet-ui", rev = "042f300d04454330155f63d6dfc3c94d8e7c0a97", default-features = false, features = ["std", "platform-sws"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.2.2", default-features = false, features = ["NSButton", "NSControl", "NSResponder", "NSView", "NSWindow"] }
+block2 = "0.5.1"
+objc2-app-kit = { version = "0.2.2", default-features = false, features = ["block2", "NSButton", "NSControl", "NSEvent", "NSResponder", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.2.2", features = ["NSGeometry"] }
 raw-window-handle = "0.6"

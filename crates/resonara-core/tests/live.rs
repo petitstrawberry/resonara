@@ -42,6 +42,9 @@ fn graph_changes_continue_at_exact_fractional_position_without_a_silent_block() 
         p.tracks[0].routing.inserts.push(Insert {
             kind: InsertKind::Gain { gain: 1. },
             bypass: false,
+            sidechain: None,
+            automation: Default::default(),
+            bypass_automation: Default::default(),
         });
         let position = playback.controls.position.load(Ordering::Relaxed);
         playback.update(&p).unwrap();
@@ -65,6 +68,9 @@ fn metadata_mixer_and_builtin_bypass_preserve_engine_and_delay_state() {
     p.tracks[0].routing.inserts.push(Insert {
         kind: InsertKind::Delay { frames: 2 },
         bypass: false,
+        sidechain: None,
+        automation: Default::default(),
+        bypass_automation: Default::default(),
     });
     let (mut playback, mut renderer) = Playback::new(&p, p.sample_rate, 0, false).unwrap();
     let controls = playback.controls.clone();
@@ -89,6 +95,9 @@ fn rapid_edits_coalesce_and_retirement_backpressure_never_stalls_audio() {
     p.tracks[0].routing.inserts.push(Insert {
         kind: InsertKind::Gain { gain: 0.5 },
         bypass: false,
+        sidechain: None,
+        automation: Default::default(),
+        bypass_automation: Default::default(),
     });
     playback.update(&p).unwrap();
     assert_eq!(render(&mut renderer, 1), [0.0625, -0.125]);
@@ -140,6 +149,9 @@ fn concurrent_graph_publication_and_retirement_remain_bounded() {
                 gain: if i % 2 == 0 { 0.5 } else { 2. },
             },
             bypass: false,
+            sidechain: None,
+            automation: Default::default(),
+            bypass_automation: Default::default(),
         }];
         playback.update(&p).unwrap();
         std::thread::yield_now();
@@ -165,6 +177,9 @@ fn latest_seek_survives_graph_handoff_and_preserves_fractional_device_clock() {
     changed.tracks[0].routing.inserts.push(Insert {
         kind: InsertKind::Gain { gain: 0.5 },
         bypass: false,
+        sidechain: None,
+        automation: Default::default(),
+        bypass_automation: Default::default(),
     });
     playback.update(&changed).unwrap();
     renderer.render(&mut output, 2);

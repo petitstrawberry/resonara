@@ -199,6 +199,9 @@ mod tests {
         project.tracks[0].routing.inserts.push(Insert {
             kind: InsertKind::Gain { gain: 0.5 },
             bypass: false,
+            sidechain: None,
+            automation: Default::default(),
+            bypass_automation: Default::default(),
         });
         playback.update(&project).unwrap();
         renderer.apply_pending();

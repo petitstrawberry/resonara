@@ -97,9 +97,14 @@ fn project(plugin: ClapInsert, bypass: bool) -> Project {
                 inserts: vec![Insert {
                     kind: InsertKind::Clap { plugin },
                     bypass,
+                    sidechain: None,
+                    automation: Default::default(),
+                    bypass_automation: Default::default(),
                 }],
                 ..Default::default()
             },
+            instrument: None,
+            automation: vec![],
         }],
         ..Project::default()
     }
@@ -337,7 +342,10 @@ fn clap_storage_and_parameter_metadata_are_bounded_even_when_bypassed() {
     p.tracks[0].routing.inserts = vec![
         Insert {
             kind: InsertKind::Clap { plugin },
-            bypass: true
+            bypass: true,
+            sidechain: None,
+            automation: Default::default(),
+            bypass_automation: Default::default(),
         };
         17
     ];
@@ -370,6 +378,9 @@ fn live_clap_bypass_parameter_and_removal_keep_transport_and_retire_off_callback
                 plugin: saved_gain(gain),
             },
             bypass,
+            sidechain: None,
+            automation: Default::default(),
+            bypass_automation: Default::default(),
         };
         playback.update(&p).unwrap();
         ALLOCS.with(|n| n.set(0));
@@ -451,6 +462,7 @@ fn shared_clap_insert_processes_once_per_quantum_and_callback_never_allocates() 
         gain: 1.,
         pre_fader: true,
         enabled: true,
+        automation: Default::default(),
     });
     let graph = p.routing_graph().unwrap();
     let plugin_id = graph

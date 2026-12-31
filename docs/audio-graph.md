@@ -53,7 +53,9 @@ destinations, send levels, pre/post choices, enabled flags, and bypass flags.
 `Bus(BusId)`), and additive `sends`. `InsertKind` is `Gain`, `OnePole`, `Delay`, or the bounded bundled `Clap` effect;
 bypass removes the processor from the compiled graph without deleting its saved
 parameters. An enabled send has a target bus, finite signed gain, and pre-fader
-choice. Disabled sends remain saved but do not contribute audio or graph edges.
+choice. Disabled sends remain saved and are silent. `Project::routing_graph` leaves
+them out unless their mute is automated; an engine for the project keeps them, so
+that they can be switched during playback.
 
 `BusId` is a serialized u64 identity, independent of display names and list order.
 `Project::add_bus` returns a unique ID; `bus`/`bus_mut` find it. `remove_bus` removes
@@ -101,6 +103,9 @@ Explicit graphs choose their own gates/taps. In particular, old runtime graphs
 with a send after an insert and before `TrackFader` may carry stored DSP tails
 unless the caller adds `TrackGate`. Intermediate audio is not clipped. Only final
 device output applies master gain and the existing output clamp/mono mapping.
+Exports apply the master gain without the clamp: float files keep levels above
+full scale, 16- and 24-bit files are cut there and report the number of samples.
+Their rounding has triangular dither unless `ExportFormat::dither` is off.
 
 `OnePole` uses `y = (1 - coefficient) * input + coefficient * previous`, with
 independent stereo state. `Delay` is an explicit feed-forward sample delay with
@@ -168,7 +173,41 @@ separate latched audio-fault behavior below still stops playback.
 - EOF remains the existing hard boundary at `Project::duration()`. Delay/reverb
   tails beyond it are not rendered or exported. A caller can supply a longer
   timeline for experiments, but automatic tail handling is not implemented
-- No general plugin hosting, plugin delay compensation, recording, sidechain policy,
+- `Project::master_routing` holds the inserts of the stereo output. They follow
+  the sum of all channels and precede the master fader and the metronome
+- A track can have one `AutomationLane` each for volume, pan, mute and solo. An
+  enabled lane with points replaces the control of the mixer. Points are project frames;
+  between them the value moves evenly on the scale of the fader, or of the pan.
+  The fader evaluates it every 32 frames and ramps in between, at the time of the
+  sound that arrives there, so latency before the fader does not shift it. A lane
+  edit exchanges the region sources and keeps the graph
+- `Send::automation` holds the curves of a send for its level and its mute, and
+  `Insert::bypass_automation` the one of a bypass. Switches are 0 or 1 and hold
+  each point until the next one. Mute, solo and sends fade within 32 frames; a
+  bypass changes between two blocks of the graph. While automation solos a
+  track, all tracks that are not soloed are silent there
+- Plug-in parameters are automated by `Insert::automation`, so a curve stays with
+  its insert. Every 32 frames the plug-in gets the values that have changed, as
+  events in its block and at the time of the sound that reaches it. Stepped
+  parameters hold each point until the next one. Without its curve a parameter
+  returns to the value stored with the insert. Where automation has moved a
+  parameter does not count as an edit of the plug-in
+- An insert can listen to a track or a bus (`Insert::sidechain`). The tap follows
+  the inserts of the source and precedes its fader; a muted track is silent there
+  as well. Side chains count as routes in the check for feedback, and as inputs
+  in the latency compensation. Inserting, removing and moving tracks through
+  `Project` keeps them with their source
+- Plug-in latency is compensated: an input that would arrive early is delayed
+  until the latest one, and the way past a bypassed insert is as late as the
+  insert. `GraphInfo::latency` is what remains at the output. The delays count
+  towards `max_delay_bytes`
+- The engine keeps the frame that enters the graph apart from the one that is
+  heard. The published position, the metronome, the loop display and the end of
+  playback follow what is heard; exports leave out the late beginning
+- A plug-in that announces another latency while it is active gets new delays
+  through the same mailbox, with its instance and window untouched. The sound
+  drops out for as long as the new latency lasts
+- No recording,
   sample-accurate automation or feedback SCC execution is claimed. These require separate session/API/lifecycle work
 - Finite gains can still overflow floating-point audio. If a final sample is
   nonfinite, the engine silences it and subsequent output, latches a fault, sets
@@ -283,7 +322,7 @@ only as mixer channels.
   audio clip clears bus selection, preventing shortcuts acting on a hidden track
 
 The first native CLAP effect is integrated through a separate bounded host; see
-[CLAP hosting](clap-host.md). Master inserts, bus solo, PDC, feedback, recording,
+[CLAP hosting](clap-host.md). Bus solo, feedback, recording,
 automation, effect-tail extension, and click-free live graph replacement remain
 outside this implementation.
 
@@ -338,7 +377,8 @@ third position or independent send pan is available.
 
 `Controls.send_gains` stores prepared send levels in deterministic track-then-bus,
 send-slot order, including disabled slots. `Project::send_control_index` resolves
-that stable prepared index outside rendering. Each active send uses a small
+that stable prepared index outside rendering. `Controls.send_switches` holds in the
+same order which sends are on. Each send uses a small
 `SendGain` processor with unit-gain connecting edges; the shared upstream insert
 still processes only once. Gains are sampled into preallocated storage once per
 quantum. Changing a send knob updates its atomic and project value without

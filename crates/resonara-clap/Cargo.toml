@@ -10,10 +10,10 @@ clap-sys = { workspace = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"
 objc2-foundation = { version = "=0.3.2", features = ["NSString", "NSThread"] }
-objc2-app-kit = { version = "=0.3.2", features = ["NSApplication", "NSWindow", "NSView", "NSResponder", "NSGraphics"] }
+objc2-app-kit = { version = "=0.3.2", features = ["NSApplication", "NSWindow", "NSView", "NSResponder", "NSGraphics", "NSButton", "NSButtonCell", "NSCell", "NSControl", "NSFont", "NSLayoutConstraint", "NSMenu", "NSMenuItem", "NSPopUpButton", "NSTextField", "NSTitlebarAccessoryViewController", "NSViewController"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("scarlet"))'] }
 
 [target.'cfg(target_os = "scarlet")'.dependencies]
-scarlet-ui = { git = "https://github.com/petitstrawberry/scarlet-ui", rev = "ff535a98d6572d8df406933e0027d3034d46d3ad", default-features = false, features = ["std", "platform-sws"] }
+scarlet-ui = { git = "https://github.com/petitstrawberry/scarlet-ui", rev = "042f300d04454330155f63d6dfc3c94d8e7c0a97", default-features = false, features = ["std", "platform-sws"] }

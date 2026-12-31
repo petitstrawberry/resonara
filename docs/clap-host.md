@@ -4,10 +4,36 @@ Resonara now has a small, separate CLAP host and a cleanroom gain effect. CLAP
 is a C interface, not Linux binary compatibility: the effect must be built for
 the actual operating system and CPU. The app can now discover installed native
 CLAP effects as well as the bundled `org.resonara.gain`. Admission still requires
-one main stereo float32 input/output, opaque state, no note ports and zero
-latency. Custom plugin windows, instruments, MIDI, sidechains, latency
-compensation and dynamic port changes are not implemented. See the
-[GUI integration contract](clap-gui.md) for the intended editor architecture.
+one main stereo float32 input/output, opaque state and no note ports. The graph
+compensates latency and feeds an optional side-chain input. MIDI and dynamic
+port changes are not implemented. See the [GUI integration contract](clap-gui.md) for the editor
+architecture.
+
+## Audio Units
+
+On macOS, `resonara-clap::au` presents an installed Audio Unit as a CLAP effect
+to the same host, so threads, processing, state, windows and Undo are shared.
+
+- Effects (`aufx`) and music effects (`aumf`) of the version 2 interface are
+  listed, which includes version 3 units that macOS bridges. Listing reads the
+  registry and runs no plug-in code. Units that require asynchronous creation
+  are left out
+- A project stores `AudioUnit` in place of a library, and the type, subtype and
+  manufacturer as the plug-in ID, for example `aufx.lpas.appl`. Other systems
+  show such an insert as missing and keep its state
+- A unit runs with one planar float32 stereo bus in and out. One that refuses
+  this format cannot be added. A second input bus is the side chain; it is
+  connected only while the insert has a source
+- State is the unit's `ClassInfo` as a binary property list, subject to the same
+  size limits as CLAP state. At most 1024 parameters are described; the state
+  holds the rest
+- The unit's Cocoa view opens in the plug-in window. Without one, the generic
+  parameter sheet is used. The title bar holds the bypass of the insert and, for
+  plug-ins with a side chain, the list of its sources
+- Units run in the application's process: one that crashes takes it along
+
+`cargo run -p resonara-clap --example au_probe -- <name>` loads units whose name
+or vendor contains the text and reports latency, parameters, state size and level.
 
 ## Components and lifecycle
 

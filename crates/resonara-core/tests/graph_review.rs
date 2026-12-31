@@ -42,6 +42,8 @@ fn project() -> Project {
                 mute: false,
                 solo: false,
                 routing: resonara_core::ChannelRouting::default(),
+                instrument: None,
+                automation: vec![],
             })
             .collect(),
         master: 0.75,
@@ -79,6 +81,7 @@ fn finite_graph_parameters_do_not_emit_nan_after_overflow_cancellation() {
             route(2, 3, f32::MAX),
             route(2, 3, -f32::MAX),
         ],
+        sidechains: vec![],
         output: NodeId(3),
     };
     p.validate().unwrap();
@@ -176,7 +179,7 @@ fn oracle(p: &Project, ordered: &RoutingGraph, rate: u32, frames: usize) -> Vec<
                 }
             }
             match node.processor {
-                Processor::Clap { .. } => {
+                Processor::Clap { .. } | Processor::Instrument { .. } => {
                     panic!("CLAP has its own external-process reference tests")
                 }
                 Processor::TrackSource { track } => {
@@ -267,6 +270,7 @@ fn varied_graph(seed: u64) -> RoutingGraph {
             node(id(3), Processor::TrackFader { track: 1 }),
         ],
         routes: vec![route(id(0), id(2), 1.), route(id(1), id(3), 1.)],
+        sidechains: vec![],
         output: NodeId(id(29)),
     };
     let mut random = seed + 1;
@@ -403,6 +407,7 @@ fn hard_project_eof_is_explicit_even_when_delay_contains_unplayed_audio() {
             node(2, Processor::Delay { frames: 200 }),
         ],
         routes: vec![route(1, 2, 1.)],
+        sidechains: vec![],
         output: NodeId(2),
     };
     let mut e = engine(&p, &graph, 48000, 17);
@@ -440,6 +445,7 @@ fn nonfinite_state_requires_explicit_fail_stop_or_recovers_after_gain_returns() 
             route(3, 4, 1.),
             route(4, 5, 1.),
         ],
+        sidechains: vec![],
         output: NodeId(5),
     };
     p.validate().unwrap();

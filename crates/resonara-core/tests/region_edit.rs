@@ -22,6 +22,8 @@ fn project(clip: Clip) -> Project {
             mute: false,
             solo: false,
             routing: Default::default(),
+            instrument: None,
+            automation: vec![],
         }],
         ..Project::default()
     }
