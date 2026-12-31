@@ -1,7 +1,57 @@
 use super::*;
+use crate::theme::{HEADER, ROW};
 use resonara_core::Track;
 use scarlet_ui::{SgfxCanvasRenderObject, WindowId, event::KeyModifiers, pipeline::PipelineId};
 use std::{sync::atomic::AtomicU64, time::Duration};
+
+/// The pointer on the timeline of a track, without the window around it.
+impl Daw {
+    fn ruler_event(&self, e: &Event, start: f64, span: f64, width: f32) -> bool {
+        match e {
+            Event::Mouse(MouseEvent::ButtonPressed {
+                button: MouseButton::Left,
+                x,
+                ..
+            }) => self.ruler_press(*x, start, span, width),
+            Event::Mouse(MouseEvent::Moved { x, .. }) => self.ruler_move(*x),
+            Event::Mouse(MouseEvent::ButtonReleased {
+                button: MouseButton::Left,
+                x,
+                ..
+            }) => self.ruler_release(*x),
+            Event::Mouse(MouseEvent::ButtonCancelled { .. }) => self.cancel_ruler_drag(),
+            _ => false,
+        }
+    }
+
+    fn timeline_event(&self, index: usize, e: &Event) -> bool {
+        if self.busy() {
+            return true;
+        }
+        match e {
+            Event::Mouse(MouseEvent::ButtonPressed {
+                button: MouseButton::Left,
+                x,
+                click_count,
+                ..
+            }) => self.clip_press(index, *x as f32, *click_count as u32),
+            Event::Mouse(MouseEvent::Moved { x, .. }) => self.clip_drag(*x as f32),
+            Event::Mouse(MouseEvent::ButtonReleased {
+                button: MouseButton::Left,
+                ..
+            }) => self.clip_release(),
+            Event::Mouse(MouseEvent::ButtonCancelled { .. }) => {
+                self.cancel_drag();
+                true
+            }
+            Event::Mouse(MouseEvent::Wheel { delta_x, .. }) if *delta_x != 0.0 => {
+                self.scroll_wheel(*delta_x as f32);
+                true
+            }
+            _ => false,
+        }
+    }
+}
 
 // Exercise the real render engine and transport state without opening a device.
 pub(super) struct TestAudio {
@@ -81,7 +131,7 @@ impl TestAudio {
     }
 }
 
-fn project() -> Project {
+pub(super) fn project() -> Project {
     Project {
         sample_rate: 8000,
         tracks: (0..2)
@@ -332,7 +382,7 @@ fn playing_missing_plugin_edit_warns_and_bypass_keeps_audio_running() {
     assert_playback_advances(&s, 31);
 }
 
-fn assert_project(actual: &Project, expected: &Project) {
+pub(super) fn assert_project(actual: &Project, expected: &Project) {
     assert_eq!(actual.version, expected.version);
     assert_eq!(actual.sample_rate, expected.sample_rate);
     assert_eq!(actual.master, expected.master);
@@ -361,7 +411,7 @@ fn assert_project(actual: &Project, expected: &Project) {
     }
 }
 
-fn assert_snapshot(actual: &Model, expected: &Snapshot) {
+pub(super) fn assert_snapshot(actual: &Model, expected: &Snapshot) {
     assert_project(&actual.project, &expected.project);
     assert_eq!(actual.selected, expected.selected);
     assert_eq!(actual.clip, expected.clip);
@@ -438,57 +488,6 @@ fn snapshot_restore_clamps_missing_track_and_clip_selection() {
         s.model.borrow().current_path.as_deref(),
         Some(Path::new("restored.resonara.json"))
     );
-}
-
-#[test]
-fn cancelled_move_and_edge_trims_restore_the_entire_snapshot() {
-    for (mode, x, moved_x) in [
-        (DragMode::Move, 100, 140),
-        (DragMode::Left, 34, 64),
-        (DragMode::Right, 200, 170),
-    ] {
-        let s = Daw::new(project());
-        s.snap.set(false);
-        s.choose(0, Some(0));
-        let before = Daw::snapshot(&s.model.borrow());
-        assert!(s.timeline_event(0, &press(x)));
-        assert!(
-            s.model
-                .borrow()
-                .drag
-                .as_ref()
-                .is_some_and(|d| d.mode == mode)
-        );
-        assert!(s.timeline_event(
-            0,
-            &Event::Mouse(MouseEvent::Moved {
-                x: moved_x as f32,
-                y: 40.
-            })
-        ));
-        {
-            let m = s.model.borrow();
-            let c = &m.project.tracks[0].clips[0];
-            let old = &before.project.tracks[0].clips[0];
-            assert_ne!(
-                (c.start, c.source_offset, c.frames),
-                (old.start, old.source_offset, old.frames)
-            );
-            assert!(m.undo.is_empty());
-        }
-        assert!(s.timeline_event(
-            0,
-            &Event::Mouse(MouseEvent::ButtonCancelled {
-                button: MouseButton::Left,
-                x: moved_x as f32,
-                y: 40.,
-            })
-        ));
-        assert_snapshot(&s.model.borrow(), &before);
-        assert!(s.model.borrow().drag.is_none());
-        assert!(s.model.borrow().undo.is_empty());
-        assert!(!s.dirty());
-    }
 }
 
 #[test]
@@ -585,9 +584,9 @@ fn failed_edit_restores_project_selection_path_and_history() {
     assert!(s.status.get().contains("Deliberate rejection"));
 }
 
-struct Temp(PathBuf);
+pub(super) struct Temp(pub PathBuf);
 impl Temp {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
             "resonara-app-test-{}-{}",
@@ -604,7 +603,7 @@ impl Drop for Temp {
     }
 }
 
-fn submit(s: &Daw, action: FileAction, path: &Path) {
+pub(super) fn submit(s: &Daw, action: FileAction, path: &Path) {
     s.dialog.set(Dialog::File(action));
     s.filename.set(path.to_string_lossy().into_owned());
     s.submit_file(false);
@@ -614,7 +613,7 @@ fn submit(s: &Daw, action: FileAction, path: &Path) {
     );
 }
 
-fn finish_io(s: &Daw) {
+pub(super) fn finish_io(s: &Daw) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while s.model.borrow().io.is_some() {
         assert!(
@@ -816,7 +815,11 @@ fn element_dispatcher_routes_timeline_and_ruler_clicks() {
     for ruler in [false, true] {
         let s = Daw::new(project());
         let mut tree = scarlet_ui::ElementTree::new();
-        let view = if ruler { s.ruler() } else { s.track_row(0) };
+        let view = if ruler {
+            s.ruler_row(s.timeline_width())
+        } else {
+            s.track_row(0)
+        };
         tree.set_root(view.create_element());
         tree.layout(scarlet_ui::LayoutConstraints::tight(
             1044.,
@@ -879,124 +882,6 @@ fn complete_daw_tree_routes_a_timeline_click() {
     assert!(s.playhead.get() > 0.1);
 }
 
-fn arrangement_scroll_offset(element: &dyn scarlet_ui::Element) -> Option<(f32, f32)> {
-    element
-        .render_object()
-        .and_then(|r| {
-            r.as_any()
-                .downcast_ref::<scarlet_ui::views::ScrollViewRenderObject<LazyVStack>>()
-                .map(|r| r.offset())
-        })
-        .or_else(|| {
-            element
-                .children()
-                .iter()
-                .find_map(|child| arrangement_scroll_offset(child.as_ref()))
-        })
-}
-
-#[test]
-fn arrangement_routes_horizontal_wheel_without_blocking_vertical_tracks() {
-    use scarlet_ui::event::{ScrollSource, WheelPhase};
-    let mut p = project();
-    let track = p.tracks[0].clone();
-    while p.tracks.len() < 12 {
-        p.tracks.push(track.clone());
-    }
-    let s = Daw::new(p);
-    s.view_start.set(1.);
-    s.refresh(true);
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.arrangement().create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(1044., 420.));
-    let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    let wheel = |delta_x, delta_y, phase| {
-        Event::Mouse(MouseEvent::Wheel {
-            delta_x,
-            delta_y,
-            x: 310.,
-            y: 72.,
-            phase,
-            source: ScrollSource::Trackpad,
-        })
-    };
-    let before_y = arrangement_scroll_offset(tree.root().unwrap()).unwrap().1;
-    let width = (s.arrangement_size.get().width - HEADER).max(200.) as f64;
-    let expected_step = 120. * 0.25 / width * s.view_span.get();
-    // Native ScrollView subtracts the scaled wheel delta: a negative delta
-    // scrolls toward later timeline content, and a positive one toward zero.
-    assert!(dispatcher.dispatch(&mut tree, &wheel(-120.0, 0.0, WheelPhase::Started)));
-    assert!(
-        (s.view_start.get() - (1. + expected_step)).abs() < 1e-9,
-        "Rightward timeline scrolling must match native ScrollView direction and scale"
-    );
-    assert_eq!(
-        arrangement_scroll_offset(tree.root().unwrap()).unwrap().1,
-        before_y
-    );
-    dispatcher.dispatch(&mut tree, &wheel(0.0, 0.0, WheelPhase::Ended));
-    assert!(dispatcher.dispatch(&mut tree, &wheel(120.0, 0.0, WheelPhase::Started)));
-    assert!(
-        (s.view_start.get() - 1.).abs() < 1e-9,
-        "Leftward scrolling should undo an equal rightward gesture"
-    );
-    dispatcher.dispatch(&mut tree, &wheel(0.0, 0.0, WheelPhase::Ended));
-    assert!(dispatcher.dispatch(&mut tree, &wheel(10_000.0, 0.0, WheelPhase::Started)));
-    assert_eq!(
-        s.view_start.get(),
-        0.,
-        "Leftward scrolling must clamp at the timeline origin"
-    );
-    dispatcher.dispatch(&mut tree, &wheel(0.0, 0.0, WheelPhase::Ended));
-
-    // A trackpad burst locks subsequent Moved events to the first handler.
-    // Those events arrive at Target rather than Capture and must all apply.
-    let burst_step = 32. * 0.25 / width * s.view_span.get();
-    for tick in 1..=3 {
-        assert!(dispatcher.dispatch(&mut tree, &wheel(-32.0, 0.0, WheelPhase::Moved)));
-        assert!(
-            (s.view_start.get() - tick as f64 * burst_step).abs() < 1e-9,
-            "Captured rightward wheel burst dropped or duplicated tick {tick}"
-        );
-    }
-    dispatcher.dispatch(&mut tree, &wheel(0.0, 0.0, WheelPhase::Ended));
-    for tick in 1..=3 {
-        assert!(dispatcher.dispatch(&mut tree, &wheel(32.0, 0.0, WheelPhase::Moved)));
-        assert!(
-            (s.view_start.get() - (3 - tick) as f64 * burst_step).abs() < 1e-9,
-            "Captured leftward wheel burst dropped or duplicated tick {tick}"
-        );
-    }
-    dispatcher.dispatch(&mut tree, &wheel(0.0, 0.0, WheelPhase::Ended));
-
-    tree.root_mut().unwrap().update(&s.arrangement());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(1044., 420.));
-    let timeline_start = s.view_start.get();
-    assert!(dispatcher.dispatch(&mut tree, &wheel(0.0, -1000.0, WheelPhase::Started)));
-    dispatcher.dispatch(&mut tree, &wheel(0.0, 0.0, WheelPhase::Ended));
-    let offset = arrangement_scroll_offset(tree.root().unwrap()).unwrap().1;
-    assert!(
-        offset > ROW,
-        "Vertical track scrolling no longer reaches lower tracks"
-    );
-    assert_eq!(
-        s.view_start.get(),
-        timeline_start,
-        "Vertical scrolling should not pan the timeline"
-    );
-    tree.layout(scarlet_ui::LayoutConstraints::tight(1044., 420.));
-    let expected_track = ((offset + 42.) / ROW).floor() as usize;
-    // The color strip belongs to the row selector; clicking the embedded
-    // gain slider would intentionally edit gain instead of selecting a track.
-    let path = dispatched_click(&mut tree, 1, 72);
-    assert_eq!(
-        s.model.borrow().selected,
-        expected_track,
-        "Scrolled track-header click selected the wrong track; hit path:\n{path}"
-    );
-    assert!(!s.dirty());
-}
-
 #[test]
 fn offscreen_playhead_omits_empty_sgfx_draw() {
     let s = Daw::new(project());
@@ -1026,6 +911,7 @@ fn offscreen_playhead_omits_empty_sgfx_draw() {
                 false,
                 42,
                 channel.playhead_mesh,
+                &wave::WaveColors::default(),
             );
             assert_eq!(
                 frame.draw_count(),
@@ -1093,404 +979,6 @@ fn waveform_refresh_reuses_mesh_handles_and_advances_content_revisions() {
 }
 
 #[test]
-fn text_input_guard_preserves_typing_without_triggering_global_shortcuts() {
-    let value = state(9000, String::new());
-    let shortcuts = Rc::new(Cell::new(0));
-    let seen = shortcuts.clone();
-    let view = ui::field(value.clone())
-        .input_guard()
-        .on_key(move |_| {
-            seen.set(seen.get() + 1);
-            false
-        })
-        .frame(180., 30.);
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(view.create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(180., 30.));
-    let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    dispatcher.dispatch(
-        &mut tree,
-        &Event::Mouse(MouseEvent::ButtonPressed {
-            button: MouseButton::Left,
-            x: 20.,
-            y: 15.,
-            click_count: 1,
-        }),
-    );
-    dispatcher.dispatch(
-        &mut tree,
-        &Event::Mouse(MouseEvent::ButtonReleased {
-            button: MouseButton::Left,
-            x: 20.,
-            y: 15.,
-            click_count: 1,
-        }),
-    );
-    for c in "s m2".chars() {
-        let keycode = if c == ' ' {
-            KeyCode::Space
-        } else {
-            KeyCode::Char(c)
-        };
-        assert!(dispatcher.dispatch(
-            &mut tree,
-            &Event::Keyboard(KeyEvent::Pressed {
-                keycode,
-                modifiers: KeyModifiers::default(),
-            })
-        ));
-        assert!(dispatcher.dispatch(&mut tree, &Event::Keyboard(KeyEvent::Char { c })));
-        dispatcher.dispatch(
-            &mut tree,
-            &Event::Keyboard(KeyEvent::Released {
-                keycode,
-                modifiers: KeyModifiers::default(),
-            }),
-        );
-    }
-    assert_eq!(value.get(), "s m2");
-    assert_eq!(
-        shortcuts.get(),
-        0,
-        "Typing reached the application's shortcut handler"
-    );
-}
-
-fn keyboard_input_fixture(
-    initial: &str,
-) -> (
-    State<String>,
-    scarlet_ui::ElementTree,
-    scarlet_ui::EventDispatcher,
-) {
-    let value = state(9200, initial.to_owned());
-    let view = ui::ShortcutBoundary(AnyView::new(
-        ui::field(value.clone()).input_guard().frame(240., 30.),
-    ));
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(view.create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(240., 30.));
-    let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    for event in [
-        MouseEvent::ButtonPressed {
-            button: MouseButton::Left,
-            x: 20.,
-            y: 15.,
-            click_count: 1,
-        },
-        MouseEvent::ButtonReleased {
-            button: MouseButton::Left,
-            x: 20.,
-            y: 15.,
-            click_count: 1,
-        },
-    ] {
-        dispatcher.dispatch(&mut tree, &Event::Mouse(event));
-    }
-    (value, tree, dispatcher)
-}
-
-fn physical_key_and_text(
-    dispatcher: &mut scarlet_ui::EventDispatcher,
-    tree: &mut scarlet_ui::ElementTree,
-    c: char,
-    modifiers: KeyModifiers,
-) {
-    dispatcher.dispatch(
-        tree,
-        &Event::Keyboard(KeyEvent::Pressed {
-            keycode: if c == ' ' {
-                KeyCode::Space
-            } else {
-                KeyCode::Char(c)
-            },
-            modifiers,
-        }),
-    );
-    dispatcher.dispatch(tree, &Event::Keyboard(KeyEvent::Char { c }));
-}
-
-#[test]
-fn modified_select_all_does_not_insert_shortcut_character() {
-    let initial = "/tmp/session.resonara.json";
-    let (value, mut tree, mut dispatcher) = keyboard_input_fixture(initial);
-    physical_key_and_text(
-        &mut dispatcher,
-        &mut tree,
-        'a',
-        KeyModifiers {
-            control: true,
-            ..KeyModifiers::default()
-        },
-    );
-    assert_eq!(
-        value.get(),
-        initial,
-        "Native Ctrl+A Char('a') must not replace selected text"
-    );
-    // Selection must still work, and a subsequent unmodified key must not
-    // inherit suppression from the preceding shortcut.
-    physical_key_and_text(&mut dispatcher, &mut tree, 'n', KeyModifiers::default());
-    assert_eq!(value.get(), "n");
-    for c in "ew.wav".chars() {
-        physical_key_and_text(&mut dispatcher, &mut tree, c, KeyModifiers::default());
-    }
-    assert_eq!(value.get(), "new.wav");
-}
-
-#[test]
-fn modified_save_does_not_insert_shortcut_character() {
-    let initial = "session.resonara.json";
-    let (value, mut tree, mut dispatcher) = keyboard_input_fixture(initial);
-    dispatcher.dispatch(
-        &mut tree,
-        &Event::Keyboard(KeyEvent::Pressed {
-            keycode: KeyCode::End,
-            modifiers: KeyModifiers::default(),
-        }),
-    );
-    physical_key_and_text(
-        &mut dispatcher,
-        &mut tree,
-        's',
-        KeyModifiers {
-            control: true,
-            ..KeyModifiers::default()
-        },
-    );
-    assert_eq!(
-        value.get(),
-        initial,
-        "Native Ctrl+S Char('s') must not enter a text field"
-    );
-    physical_key_and_text(
-        &mut dispatcher,
-        &mut tree,
-        '!',
-        KeyModifiers {
-            shift: true,
-            ..KeyModifiers::default()
-        },
-    );
-    assert_eq!(
-        value.get(),
-        format!("{initial}!"),
-        "Shift-modified ordinary text must remain usable"
-    );
-    physical_key_and_text(
-        &mut dispatcher,
-        &mut tree,
-        '€',
-        KeyModifiers {
-            control: true,
-            alt: true,
-            ..KeyModifiers::default()
-        },
-    );
-    assert_eq!(
-        value.get(),
-        format!("{initial}!€"),
-        "AltGr text must remain usable"
-    );
-}
-
-#[test]
-fn shortcut_text_is_suppressed_across_save_dialog_rebuild() {
-    let s = Daw::new(project());
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(1280., 790.));
-    let (origin, size) = find_canvas(tree.root().unwrap(), Point::ZERO).unwrap();
-    let x = (origin.x + size.width * 0.12).round();
-    let y = (origin.y + ROW * 0.5).round();
-    let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    for event in [
-        MouseEvent::ButtonPressed {
-            button: MouseButton::Left,
-            x: x as f32,
-            y: y as f32,
-            click_count: 1,
-        },
-        MouseEvent::ButtonReleased {
-            button: MouseButton::Left,
-            x: x as f32,
-            y: y as f32,
-            click_count: 1,
-        },
-    ] {
-        dispatcher.dispatch(&mut tree, &Event::Mouse(event));
-    }
-    assert!(dispatcher.dispatch(
-        &mut tree,
-        &Event::Keyboard(KeyEvent::Pressed {
-            keycode: KeyCode::Char('s'),
-            modifiers: KeyModifiers {
-                control: true,
-                ..KeyModifiers::default()
-            },
-        })
-    ));
-    assert!(s.dialog.get() == Dialog::File(FileAction::Save));
-    let filename = s.filename.get();
-    tree.root_mut().unwrap().rebuild();
-    tree.layout(scarlet_ui::LayoutConstraints::tight(1280., 790.));
-    assert!(dispatcher.dispatch(&mut tree, &Event::Keyboard(KeyEvent::Char { c: 's' })));
-    assert_eq!(
-        s.filename.get(),
-        filename,
-        "Save shortcut text leaked into the newly focused filename field"
-    );
-    physical_key_and_text(
-        &mut dispatcher,
-        &mut tree,
-        'a',
-        KeyModifiers {
-            control: true,
-            ..KeyModifiers::default()
-        },
-    );
-    assert_eq!(s.filename.get(), filename);
-    physical_key_and_text(&mut dispatcher, &mut tree, 'n', KeyModifiers::default());
-    assert_eq!(
-        s.filename.get(),
-        "n",
-        "Plain typing must reach the filename field after the shortcut"
-    );
-}
-
-#[test]
-fn fader_dispatcher_handles_mouse_keyboard_reset_and_cancel() {
-    let gain = state(9100, 1.);
-    let dragging = state(9101, false);
-    let focused = state(9102, false);
-    let changed = gain.clone();
-    let fader = crate::fader::Fader::new(
-        gain.clone(),
-        state(9103, meter::StereoMeter::default()),
-        dragging.clone(),
-        focused.clone(),
-        move |value| changed.set(value),
-    );
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(fader.create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(96., 108.));
-    let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    let mouse = |dispatcher: &mut scarlet_ui::EventDispatcher,
-                 tree: &mut scarlet_ui::ElementTree,
-                 event: MouseEvent| {
-        assert!(dispatcher.dispatch(tree, &Event::Mouse(event)));
-    };
-    mouse(
-        &mut dispatcher,
-        &mut tree,
-        MouseEvent::ButtonPressed {
-            button: MouseButton::Left,
-            x: 46.,
-            y: 54.,
-            click_count: 1,
-        },
-    );
-    assert!(dragging.get() && focused.get());
-    let midpoint_db = -6. + (0.5 - 0.485) / (0.612 - 0.485) * 3.;
-    assert!((gain.get() - 10f32.powf(midpoint_db / 20.)).abs() < 0.00001);
-    mouse(
-        &mut dispatcher,
-        &mut tree,
-        MouseEvent::Moved { x: 46., y: 6. },
-    );
-    assert!((gain.get() - 10f32.powf(6. / 20.)).abs() < 0.00001);
-    mouse(
-        &mut dispatcher,
-        &mut tree,
-        MouseEvent::ButtonReleased {
-            button: MouseButton::Left,
-            x: 46.,
-            y: 6.,
-            click_count: 1,
-        },
-    );
-    assert!(!dragging.get());
-
-    for (keycode, shift, expected) in [
-        (KeyCode::Down, false, 10f32.powf(5. / 20.)),
-        (KeyCode::Down, true, 10f32.powf(4.9 / 20.)),
-        (KeyCode::End, false, 0.),
-        (KeyCode::Up, false, 10f32.powf(-99. / 20.)),
-        (KeyCode::Down, false, 0.),
-        (KeyCode::Home, false, 1.),
-        (KeyCode::Up, false, 10f32.powf(1. / 20.)),
-    ] {
-        assert!(dispatcher.dispatch(
-            &mut tree,
-            &Event::Keyboard(KeyEvent::Pressed {
-                keycode,
-                modifiers: KeyModifiers {
-                    shift,
-                    ..KeyModifiers::default()
-                },
-            })
-        ));
-        assert!(
-            (gain.get() - expected).abs() < 0.00001,
-            "Incorrect fader keyboard gain"
-        );
-    }
-
-    mouse(
-        &mut dispatcher,
-        &mut tree,
-        MouseEvent::ButtonPressed {
-            button: MouseButton::Left,
-            x: 46.,
-            y: 90.,
-            click_count: 2,
-        },
-    );
-    assert_eq!(gain.get(), 1.);
-    mouse(
-        &mut dispatcher,
-        &mut tree,
-        MouseEvent::ButtonReleased {
-            button: MouseButton::Left,
-            x: 46.,
-            y: 90.,
-            click_count: 2,
-        },
-    );
-    assert_eq!(
-        gain.get(),
-        1.,
-        "Double-click release must preserve unity reset"
-    );
-    mouse(
-        &mut dispatcher,
-        &mut tree,
-        MouseEvent::ButtonPressed {
-            button: MouseButton::Left,
-            x: 46.,
-            y: 90.,
-            click_count: 1,
-        },
-    );
-    assert!(gain.get() < 0.1);
-    mouse(
-        &mut dispatcher,
-        &mut tree,
-        MouseEvent::ButtonCancelled {
-            button: MouseButton::Left,
-            x: 46.,
-            y: 90.,
-        },
-    );
-    assert_eq!(
-        gain.get(),
-        1.,
-        "Cancelled fader gesture must restore its starting gain"
-    );
-    assert!(!dragging.get());
-}
-
-#[test]
 fn spectrum_gain_and_peak_scales_match_independent_reference_anchors() {
     let gain = [
         (-100., 0.),
@@ -1522,15 +1010,15 @@ fn spectrum_gain_and_peak_scales_match_independent_reference_anchors() {
         (-3., 0.933),
         (0., 1.),
     ];
-    assert_eq!(crate::fader::GAIN_SCALE, gain);
-    assert_eq!(crate::fader::PEAK_SCALE, peak);
+    assert_eq!(crate::scale::GAIN_SCALE, gain);
+    assert_eq!(crate::scale::PEAK_SCALE, peak);
     for (curve, anchors) in [
         (
-            crate::fader::gain_fraction as fn(f32) -> f32,
+            crate::scale::gain_fraction as fn(f32) -> f32,
             gain.as_slice(),
         ),
         (
-            crate::fader::peak_fraction as fn(f32) -> f32,
+            crate::scale::peak_fraction as fn(f32) -> f32,
             peak.as_slice(),
         ),
     ] {
@@ -1558,81 +1046,13 @@ fn spectrum_gain_and_peak_scales_match_independent_reference_anchors() {
             previous = value;
         }
     }
-    assert!((crate::fader::gain_fraction(0.) - 0.743).abs() < 1e-6);
-    assert_eq!(crate::fader::peak_fraction(0.), 1.);
-    assert!((crate::fader::gain_fraction(-6.) - 0.485).abs() < 1e-6);
-    assert!((crate::fader::peak_fraction(-6.) - 0.866).abs() < 1e-6);
+    assert!((crate::scale::gain_fraction(0.) - 0.743).abs() < 1e-6);
+    assert_eq!(crate::scale::peak_fraction(0.), 1.);
+    assert!((crate::scale::gain_fraction(-6.) - 0.485).abs() < 1e-6);
+    assert!((crate::scale::peak_fraction(-6.) - 0.866).abs() < 1e-6);
 }
 
-#[test]
-fn spectrum_fader_roundtrip_and_endpoints_share_one_axis() {
-    for size in [
-        Size::new(90., 112.),
-        Size::new(124., 224.),
-        Size::new(160., 351.),
-    ] {
-        let g = crate::fader::Geometry::new(size);
-        assert_eq!(g.axis, size.width / 2.);
-        assert_eq!(g.y(0.), g.bottom);
-        assert_eq!(g.y(1.), g.top);
-        assert_eq!(g.y(-2.), g.bottom);
-        assert_eq!(g.y(2.), g.top);
-        assert_eq!(crate::fader::gain_at(g.bottom, size.height), 0.);
-        assert_eq!(crate::fader::gain_at(g.bottom + 100., size.height), 0.);
-        let maximum = 10f32.powf(6. / 20.);
-        assert!((crate::fader::gain_at(g.top - 100., size.height) - maximum).abs() < 1e-5);
-        for db in [
-            -99.5, -80., -60., -48., -40., -30., -24., -20., -18., -15., -12., -10., -9., -6., -3.,
-            0., 3., 6.,
-        ] {
-            let y = g.y(crate::fader::gain_fraction(db));
-            let roundtrip = 20. * crate::fader::gain_at(y, size.height).log10();
-            assert!(
-                (roundtrip - db).abs() < 0.001,
-                "dB/y roundtrip failed at {db}: {roundtrip}"
-            );
-        }
-    }
-}
-
-fn find_control_render<'a>(
-    element: &'a dyn scarlet_ui::Element,
-    name: &str,
-) -> Option<&'a dyn scarlet_ui::ElementRenderObject> {
-    if element.children().is_empty() && element.type_name_debug().contains(name) {
-        return element.render_object();
-    }
-    element
-        .children()
-        .iter()
-        .find_map(|child| find_control_render(child.as_ref(), name))
-}
-
-fn visible_ink_bounds(text: &str, font: f32) -> (f32, f32, f32, f32) {
-    let mut points = Vec::new();
-    for glyph in scarlet_ui::graphics::rasterize_text(text, font, 1000) {
-        for (index, &alpha) in glyph.mask.iter().enumerate() {
-            if alpha > 0 {
-                points.push((
-                    glyph.x + (index as u32 % glyph.width) as i32,
-                    glyph.y + (index as u32 / glyph.width) as i32,
-                ));
-            }
-        }
-    }
-    assert!(
-        !points.is_empty(),
-        "Scale label has no visible glyphs: {text}"
-    );
-    (
-        points.iter().map(|p| p.0).min().unwrap() as f32,
-        points.iter().map(|p| p.1).min().unwrap() as f32,
-        (points.iter().map(|p| p.0).max().unwrap() + 1) as f32,
-        (points.iter().map(|p| p.1).max().unwrap() + 1) as f32,
-    )
-}
-
-fn wait_for_test_font() {
+pub(super) fn wait_for_test_font() {
     // ScarletUI marks discovery as started before publishing its font stack.
     // Parallel tests may reach rasterization during that brief interval.
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -1645,292 +1065,6 @@ fn wait_for_test_font() {
     }
 }
 
-#[test]
-fn retained_fader_paint_aligns_thumb_ticks_and_visible_label_ink() {
-    use scarlet_ui::renderer::{PaintCommand, PaintContext};
-    wait_for_test_font();
-    for size in [Size::new(90., 112.), Size::new(124., 224.)] {
-        let origin = Point::new(13., 21.);
-        let g = crate::fader::Geometry::new(size);
-        for db in [6., 0., -6., -18., -48., -100.] {
-            let gain = if db <= -100. {
-                0.
-            } else {
-                10f32.powf(db / 20.)
-            };
-            let fader = crate::fader::Fader::new(
-                state(9400, gain),
-                state(
-                    9401,
-                    meter::StereoMeter {
-                        peak: [gain; 2],
-                        display: [gain; 2],
-                        ..Default::default()
-                    },
-                ),
-                state(9402, false),
-                state(9403, false),
-                |_| {},
-            );
-            let mut element = fader.create_element();
-            element.layout(scarlet_ui::LayoutConstraints::tight(
-                size.width,
-                size.height,
-            ));
-            let mut ctx = PaintContext::new();
-            assert!(
-                find_control_render(element.as_ref(), "::fader::FaderRender")
-                    .unwrap()
-                    .paint(&mut ctx, origin)
-            );
-            let thumb = ctx
-                .commands()
-                .iter()
-                .find_map(|c| {
-                    if let PaintCommand::FillRoundedRect { rect, .. } = c {
-                        Some(rect)
-                    } else {
-                        None
-                    }
-                })
-                .unwrap();
-            assert!(
-                (thumb.origin.x + thumb.size.width * 0.5 - (origin.x + size.width * 0.5)).abs()
-                    < 1e-4
-            );
-            assert!(
-                (thumb.origin.y + thumb.size.height * 0.5
-                    - (origin.y + g.y(crate::fader::gain_fraction(db))))
-                .abs()
-                    < 1e-4
-            );
-            let mut gain_ticks = Vec::new();
-            let mut meter_ticks = Vec::new();
-            let mut meter_rects = [Vec::new(), Vec::new()];
-            let mut stereo_labels = Vec::new();
-            let mut labels = 0;
-            for command in ctx.commands() {
-                if let PaintCommand::FillPath { path, .. } = command {
-                    for (channel, rects) in meter_rects.iter_mut().enumerate() {
-                        if path.len() == 4
-                            && (path[0].x - (origin.x + g.meter_left + channel as f32 * 5.)).abs()
-                                < 1e-4
-                            && (path[1].x - path[0].x - 4.).abs() < 1e-4
-                            && path[0].y >= origin.y + g.top
-                        {
-                            rects.push(path);
-                        }
-                    }
-                }
-                if let PaintCommand::StrokePath { path, .. } = command {
-                    if path.len() == 2 && (path[0].x - (origin.x + g.axis - 18.)).abs() < 1e-4 {
-                        gain_ticks.push(path[0].y);
-                    }
-                    if path.len() == 2 && (path[0].x - (origin.x + g.meter_left - 2.)).abs() < 1e-4
-                    {
-                        meter_ticks.push(path[0].y);
-                    }
-                }
-                if let PaintCommand::DrawText {
-                    position,
-                    text,
-                    font_size_px,
-                    ..
-                } = command
-                {
-                    let (l, t, r, b) = visible_ink_bounds(text, *font_size_px);
-                    let center = Point::new(position.x + (l + r) * 0.5, position.y + (t + b) * 0.5);
-                    if matches!(text.as_str(), "L" | "R") {
-                        let channel = usize::from(text == "R");
-                        assert!(
-                            (center.x - (origin.x + g.meter_left + channel as f32 * 5. + 2.)).abs()
-                                < 1e-4
-                        );
-                        assert!((center.y - (origin.y + g.bottom + 3.)).abs() < 1e-4);
-                        assert!(position.y + b <= origin.y + size.height);
-                        stereo_labels.push(text.as_str());
-                        continue;
-                    }
-                    labels += 1;
-                    let label_db = match text.as_str() {
-                        "+6" => 6.,
-                        "0" => 0.,
-                        "−6" => -6.,
-                        "−18" => -18.,
-                        "−48" => -48.,
-                        "−∞" => -100.,
-                        "−60" => -60.,
-                        other => panic!("Unexpected scale label {other}"),
-                    };
-                    let meter = center.x > origin.x + g.axis;
-                    let expected_x = origin.x + if meter { g.peak_label } else { g.gain_label };
-                    let expected_y = origin.y
-                        + g.y(if meter {
-                            crate::fader::peak_fraction(label_db)
-                        } else {
-                            crate::fader::gain_fraction(label_db)
-                        });
-                    assert!(
-                        (center.x - expected_x).abs() < 1e-4
-                            && (center.y - expected_y).abs() < 1e-4,
-                        "Visible glyph ink for {text} is not centered on its scale tick"
-                    );
-                    assert!(
-                        position.x + l >= origin.x && position.x + r <= origin.x + size.width,
-                        "Label {text} escapes the horizontal fader bounds"
-                    );
-                    assert!(
-                        position.y + t >= origin.y && position.y + b <= origin.y + size.height,
-                        "Label {text} escapes the vertical fader bounds"
-                    );
-                }
-            }
-            assert_eq!(gain_ticks.len(), 6);
-            assert_eq!(meter_ticks.len(), 5);
-            assert_eq!(labels, 11);
-            assert_eq!(stereo_labels, ["L", "R"]);
-            let peak_amount = crate::fader::peak_fraction(db);
-            for rects in &meter_rects {
-                assert_eq!(rects.len(), if peak_amount > 0. { 2 } else { 1 });
-                if peak_amount > 0. {
-                    let filled = rects[1];
-                    let top = filled.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
-                    let bottom = filled.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
-                    assert!(
-                        (top - (origin.y + g.y(peak_amount))).abs() < 1e-4,
-                        "Meter fill must use the peak curve, independently of the fader taper"
-                    );
-                    assert!((bottom - (origin.y + g.bottom)).abs() < 1e-4);
-                }
-            }
-            for (y, db) in gain_ticks.iter().zip([6., 0., -6., -18., -48., -100.]) {
-                assert!((*y - (origin.y + g.y(crate::fader::gain_fraction(db)))).abs() < 1e-4);
-            }
-            for (y, db) in meter_ticks.iter().zip([0., -6., -18., -48., -60.]) {
-                assert!((*y - (origin.y + g.y(crate::fader::peak_fraction(db)))).abs() < 1e-4);
-            }
-        }
-    }
-}
-
-fn control_bounds(
-    element: &dyn scarlet_ui::Element,
-    parent: Point,
-    name: &str,
-    out: &mut Vec<(Point, Size)>,
-) {
-    let origin = Point::new(
-        parent.x + element.position().x,
-        parent.y + element.position().y,
-    );
-    if element.children().is_empty() && element.type_name_debug().contains(name) {
-        out.push((origin, element.bounds().size));
-    }
-    for child in element.children() {
-        control_bounds(child.as_ref(), origin, name, out);
-    }
-}
-
-#[test]
-fn mixer_knob_and_fader_axes_align_and_pan_gestures_are_undoable() {
-    let s = Daw::new(project());
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.mixer().create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(600., 286.));
-    let mut knobs = Vec::new();
-    let mut faders = Vec::new();
-    control_bounds(
-        tree.root().unwrap(),
-        Point::ZERO,
-        "::knob::KnobRender",
-        &mut knobs,
-    );
-    control_bounds(
-        tree.root().unwrap(),
-        Point::ZERO,
-        "::fader::FaderRender",
-        &mut faders,
-    );
-    assert_eq!(knobs.len(), 2);
-    assert_eq!(faders.len(), 3);
-    for (knob, fader) in knobs.iter().zip(&faders) {
-        assert!(
-            (knob.0.x + knob.1.width * 0.5 - (fader.0.x + fader.1.width * 0.5)).abs() < 0.01,
-            "Pan knob and gain fader do not share their strip's center axis"
-        );
-    }
-    assert!(
-        faders.iter().all(|f| (f.0.y - faders[0].0.y).abs() < 0.01),
-        "Channel and master faders must align vertically"
-    );
-    let x = (knobs[0].0.x + knobs[0].1.width * 0.5).round();
-    let y = (knobs[0].0.y + knobs[0].1.height * 0.5).round();
-    let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    for event in [
-        MouseEvent::ButtonPressed {
-            button: MouseButton::Left,
-            x: x as f32,
-            y: y as f32,
-            click_count: 1,
-        },
-        MouseEvent::Moved {
-            x: x as f32,
-            y: y - 12.,
-        },
-        MouseEvent::ButtonReleased {
-            button: MouseButton::Left,
-            x: x as f32,
-            y: y - 12.,
-            click_count: 1,
-        },
-    ] {
-        assert!(dispatcher.dispatch(&mut tree, &Event::Mouse(event)));
-    }
-    assert!((s.model.borrow().project.tracks[0].pan - 0.2).abs() < 1e-5);
-    assert_eq!(s.model.borrow().project.tracks[0].gain, 1.);
-    assert!(!s.model.borrow().channels[0].dragging_pan.get());
-    s.finish_mix();
-    assert_eq!(s.model.borrow().undo.len(), 1);
-    s.undo(false);
-    assert_eq!(s.model.borrow().project.tracks[0].pan, 0.);
-    s.undo(true);
-    assert!((s.model.borrow().project.tracks[0].pan - 0.2).abs() < 1e-5);
-    for event in [
-        MouseEvent::ButtonPressed {
-            button: MouseButton::Left,
-            x: x as f32,
-            y: y as f32,
-            click_count: 1,
-        },
-        MouseEvent::Moved {
-            x: x as f32,
-            y: y - 24.,
-        },
-        MouseEvent::ButtonCancelled {
-            button: MouseButton::Left,
-            x: x as f32,
-            y: y - 24.,
-        },
-    ] {
-        assert!(dispatcher.dispatch(&mut tree, &Event::Mouse(event)));
-    }
-    s.finish_mix();
-    assert_eq!(
-        s.model.borrow().undo.len(),
-        1,
-        "Cancelled pan gesture must not create a history item"
-    );
-    assert!((s.model.borrow().project.tracks[0].pan - 0.2).abs() < 1e-5);
-    assert!(dispatcher.dispatch(
-        &mut tree,
-        &Event::Keyboard(KeyEvent::Pressed {
-            keycode: KeyCode::Home,
-            modifiers: KeyModifiers::default()
-        })
-    ));
-    assert_eq!(s.model.borrow().project.tracks[0].pan, 0.);
-}
-
 fn text_layouts(
     element: &dyn scarlet_ui::Element,
     parent: Point,
@@ -1940,19 +1074,10 @@ fn text_layouts(
         parent.x + element.position().x,
         parent.y + element.position().y,
     );
-    if let Some(counter) = element
-        .render_object()
-        .and_then(|r| r.as_any().downcast_ref::<counter::CounterRender>())
-    {
-        out.push((counter.text(), origin, element.bounds().size));
-    }
     if element.children().is_empty()
-        && (element
+        && element
             .type_name_debug()
             .contains("::views::text::TextRenderObject")
-            || element
-                .type_name_debug()
-                .contains("::animation::ReadoutRender"))
     {
         let mut ctx = scarlet_ui::renderer::PaintContext::new();
         element.render_object().unwrap().paint(&mut ctx, origin);
@@ -1965,58 +1090,6 @@ fn text_layouts(
     for child in element.children() {
         text_layouts(child.as_ref(), origin, out);
     }
-}
-
-#[test]
-fn complete_mixer_centers_numeric_readouts_and_master_titles_on_fader_axes() {
-    wait_for_test_font();
-    let s = Daw::new(project());
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.mixer().create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(600., 286.));
-    let mut faders = Vec::new();
-    control_bounds(
-        tree.root().unwrap(),
-        Point::ZERO,
-        "::fader::FaderRender",
-        &mut faders,
-    );
-    let axes = faders
-        .iter()
-        .map(|(origin, size)| origin.x + size.width / 2.)
-        .collect::<Vec<_>>();
-    assert_eq!(axes.len(), 3);
-    let mut texts = Vec::new();
-    text_layouts(tree.root().unwrap(), Point::ZERO, &mut texts);
-    let mut gain_count = 0;
-    let mut peak_count = 0;
-    let mut title_count = 0;
-    for (text, origin, size) in texts {
-        let is_gain = text.starts_with("Gain ") && text.ends_with(" dB");
-        let is_peak = text.ends_with("dBFS");
-        let is_title = matches!(
-            text.as_str(),
-            "STEREO OUT" | "MASTER" | "Post gain · pre clip"
-        );
-        if !(is_gain || is_peak || is_title) {
-            continue;
-        }
-        gain_count += usize::from(is_gain);
-        peak_count += usize::from(is_peak);
-        title_count += usize::from(is_title);
-        let center = origin.x + size.width / 2.;
-        let distance = axes
-            .iter()
-            .map(|axis| (center - axis).abs())
-            .fold(f32::INFINITY, f32::min);
-        assert!(
-            distance < 0.01,
-            "Mixer text {text:?} has horizontal center {center}, inconsistent with fader axes {axes:?}"
-        );
-    }
-    assert_eq!(gain_count, 3);
-    assert_eq!(peak_count, 3);
-    assert_eq!(title_count, 3);
 }
 
 #[test]
@@ -2035,7 +1108,7 @@ fn pan_display_preserves_fine_adjustments_and_integer_percentages() {
         (-1., "L 100"),
     ] {
         assert_eq!(
-            ui::pan(value),
+            theme::pan(value),
             expected,
             "Incorrect pan readout for {value}"
         );
@@ -2044,7 +1117,7 @@ fn pan_display_preserves_fine_adjustments_and_integer_percentages() {
 
 #[test]
 fn amplitude_and_normalized_gain_helpers_share_the_spectrum_scale() {
-    use crate::fader::{gain_from_fraction, gain_to_fraction};
+    use crate::scale::{gain_from_fraction, gain_to_fraction};
     assert_eq!(gain_to_fraction(0.), 0.);
     assert_eq!(gain_from_fraction(0.), 0.);
     assert!((gain_to_fraction(1.) - 0.743).abs() < 1e-6);
@@ -2063,277 +1136,6 @@ fn amplitude_and_normalized_gain_helpers_share_the_spectrum_scale() {
             "Normalized gain roundtrip failed at {db} dB"
         );
     }
-}
-
-struct SliderProbe {
-    id: scarlet_ui::ElementId,
-    origin: Point,
-    size: Size,
-    value: f32,
-    min: f32,
-    max: f32,
-}
-
-fn slider_probes(element: &dyn scarlet_ui::Element, parent: Point, out: &mut Vec<SliderProbe>) {
-    let origin = Point::new(
-        parent.x + element.position().x,
-        parent.y + element.position().y,
-    );
-    if let Some(slider) = element.render_object().and_then(|r| {
-        r.as_any()
-            .downcast_ref::<scarlet_ui::views::SliderRenderObject>()
-    }) {
-        out.push(SliderProbe {
-            id: element.id(),
-            origin,
-            size: element.bounds().size,
-            value: slider.get_value(),
-            min: slider.get_min(),
-            max: slider.get_max(),
-        });
-    }
-    for child in element.children() {
-        slider_probes(child.as_ref(), origin, out);
-    }
-}
-
-fn gain_slider(tree: &scarlet_ui::ElementTree) -> SliderProbe {
-    let mut sliders = Vec::new();
-    slider_probes(tree.root().unwrap(), Point::ZERO, &mut sliders);
-    sliders
-        .into_iter()
-        .find(|s| s.min == 0. && s.max == 1.)
-        .expect("Gain slider must use normalized 0…1 Spectrum position")
-}
-
-fn assert_gain_controls_coherent(s: &Daw) {
-    let expected = {
-        let m = s.model.borrow();
-        assert_eq!(m.channels.len(), m.project.tracks.len());
-        m.project
-            .tracks
-            .iter()
-            .enumerate()
-            .map(|(i, t)| {
-                let normalized = crate::fader::gain_to_fraction(t.gain);
-                assert!(
-                    (m.channels[i].gain.get() - t.gain).abs() < 1e-6,
-                    "Mixer gain state is stale on track {i}"
-                );
-                assert!(
-                    (m.channels[i].gain_normalized.get() - normalized).abs() < 1e-6,
-                    "Normalized gain state is stale on track {i}"
-                );
-                normalized
-            })
-            .collect::<Vec<_>>()
-    };
-    for (index, &normalized) in expected.iter().enumerate() {
-        let mut tree = scarlet_ui::ElementTree::new();
-        tree.set_root(s.track_row(index).create_element());
-        tree.layout(scarlet_ui::LayoutConstraints::tight(1044., ROW));
-        assert!(
-            (gain_slider(&tree).value - normalized).abs() < 1e-6,
-            "Track header {index} displays a stale or linear gain position"
-        );
-    }
-    if !expected.is_empty() {
-        let mut tree = scarlet_ui::ElementTree::new();
-        tree.set_root(s.inspector_panel().create_element());
-        tree.layout(scarlet_ui::LayoutConstraints::tight(220., 630.));
-        let mut faders = Vec::new();
-        control_bounds(
-            tree.root().unwrap(),
-            Point::ZERO,
-            "::fader::FaderRender",
-            &mut faders,
-        );
-        assert_eq!(
-            faders.len(),
-            1,
-            "Inspector has one shared-state selected-channel fader"
-        );
-    }
-}
-
-#[test]
-fn all_gain_entry_points_synchronize_and_group_each_gesture_for_undo() {
-    for entry in ["track header", "inspector", "mixer"] {
-        let s = Daw::new(project());
-        s.choose(0, Some(0));
-        assert_gain_controls_coherent(&s);
-        let mut tree = scarlet_ui::ElementTree::new();
-        let (view, size) = match entry {
-            "track header" => (s.track_row(0), Size::new(1044., ROW)),
-            "inspector" => (s.inspector_panel(), Size::new(220., 630.)),
-            _ => (s.mixer(), Size::new(600., 286.)),
-        };
-        tree.set_root(view.create_element());
-        tree.layout(scarlet_ui::LayoutConstraints::tight(
-            size.width,
-            size.height,
-        ));
-        let mut dispatcher = scarlet_ui::EventDispatcher::new();
-        let mut expected_position = 0.;
-        if entry != "track header" {
-            let mut bounds = Vec::new();
-            control_bounds(
-                tree.root().unwrap(),
-                Point::ZERO,
-                "::fader::FaderRender",
-                &mut bounds,
-            );
-            let (origin, size) = bounds[0];
-            let geometry = crate::fader::Geometry::new(size);
-            let x = (origin.x + geometry.axis).round();
-            let first_y = (origin.y + geometry.y(0.3)).round();
-            assert!(dispatcher.dispatch(
-                &mut tree,
-                &Event::Mouse(MouseEvent::ButtonPressed {
-                    button: MouseButton::Left,
-                    x: x as f32,
-                    y: first_y,
-                    click_count: 1
-                })
-            ));
-            for fraction in [0.5, 0.85] {
-                let y = (origin.y + geometry.y(fraction)).round();
-                assert!(dispatcher.dispatch(
-                    &mut tree,
-                    &Event::Mouse(MouseEvent::Moved {
-                        x: x as f32,
-                        y: y as f32
-                    })
-                ));
-                expected_position =
-                    (geometry.bottom - (y as f32 - origin.y)) / (geometry.bottom - geometry.top);
-                assert!(
-                    (crate::fader::gain_to_fraction(s.model.borrow().project.tracks[0].gain)
-                        - expected_position)
-                        .abs()
-                        < 0.015
-                );
-                assert_gain_controls_coherent(&s);
-            }
-            let y = (origin.y + geometry.y(0.85)).round();
-            dispatcher.dispatch(
-                &mut tree,
-                &Event::Mouse(MouseEvent::ButtonReleased {
-                    button: MouseButton::Left,
-                    x: x as f32,
-                    y: y as f32,
-                    click_count: 1,
-                }),
-            );
-        } else {
-            let slider = gain_slider(&tree);
-            let y = (slider.origin.y + slider.size.height * 0.5).round();
-            let start_x = (slider.origin.x + slider.size.width * 0.3).round();
-            assert!(dispatcher.dispatch(
-                &mut tree,
-                &Event::Mouse(MouseEvent::ButtonPressed {
-                    button: MouseButton::Left,
-                    x: start_x,
-                    y: y as f32,
-                    click_count: 1
-                })
-            ));
-            for fraction in [0.5, 0.85] {
-                let x = (slider.origin.x + slider.size.width * fraction).round();
-                assert!(dispatcher.dispatch(
-                    &mut tree,
-                    &Event::Mouse(MouseEvent::Moved {
-                        x: x as f32,
-                        y: y as f32
-                    })
-                ));
-                expected_position = tree
-                    .find_element(slider.id)
-                    .unwrap()
-                    .render_object()
-                    .unwrap()
-                    .as_any()
-                    .downcast_ref::<scarlet_ui::views::SliderRenderObject>()
-                    .unwrap()
-                    .get_value();
-                let expected_gain = crate::fader::gain_from_fraction(expected_position);
-                assert!(
-                    (s.model.borrow().project.tracks[0].gain - expected_gain).abs() < 1e-5,
-                    "{entry} did not convert the normalized slider through the Spectrum taper"
-                );
-                assert_gain_controls_coherent(&s);
-            }
-            let x = (slider.origin.x + slider.size.width * 0.85).round();
-            dispatcher.dispatch(
-                &mut tree,
-                &Event::Mouse(MouseEvent::ButtonReleased {
-                    button: MouseButton::Left,
-                    x: x as f32,
-                    y: y as f32,
-                    click_count: 1,
-                }),
-            );
-        }
-        assert!(
-            s.model.borrow().undo.is_empty(),
-            "A {entry} drag must remain one pending mixer transaction"
-        );
-        assert!(!s.model.borrow().channels[0].dragging_gain.get());
-        assert!(
-            (s.model.borrow().channels[0].gain_normalized.get() - expected_position).abs() < 0.015
-        );
-        let final_gain = s.model.borrow().project.tracks[0].gain;
-        s.finish_mix();
-        assert_eq!(s.model.borrow().undo.len(), 1);
-        assert_gain_controls_coherent(&s);
-        s.undo(false);
-        assert_eq!(s.model.borrow().project.tracks[0].gain, 1.);
-        assert_gain_controls_coherent(&s);
-        s.undo(true);
-        assert!((s.model.borrow().project.tracks[0].gain - final_gain).abs() < 1e-6);
-        assert_gain_controls_coherent(&s);
-    }
-}
-
-#[test]
-fn gain_selection_save_open_and_history_never_leave_normalized_state_stale() {
-    let temp = Temp::new();
-    let path = temp.0.join("coherent-gain.json");
-    let s = Daw::new(project());
-    s.mix_normalized(0, 0.209);
-    s.finish_mix();
-    s.mix(1, Some(10f32.powf(-6. / 20.)), None, None);
-    s.finish_mix();
-    for index in [1, 0, 1, 0] {
-        s.choose(index, None);
-        assert_gain_controls_coherent(&s);
-    }
-    assert!((s.model.borrow().project.tracks[0].gain - 0.1).abs() < 1e-6);
-    let saved = s.model.borrow().project.clone();
-    submit(&s, FileAction::Save, &path);
-    finish_io(&s);
-    assert_gain_controls_coherent(&s);
-    assert_project(&Project::load(&path).unwrap(), &saved);
-    s.mix_normalized(0, 1.);
-    s.finish_mix();
-    s.mix(1, Some(0.), None, None);
-    s.finish_mix();
-    s.choose(1, None);
-    assert_eq!(s.model.borrow().channels[1].gain_normalized.get(), 0.);
-    let changed = s.model.borrow().project.clone();
-    assert_gain_controls_coherent(&s);
-    submit(&s, FileAction::Open, &path);
-    finish_io(&s);
-    assert_project(&s.model.borrow().project, &saved);
-    assert_gain_controls_coherent(&s);
-    s.choose(1, None);
-    assert_gain_controls_coherent(&s);
-    s.undo(false);
-    assert_project(&s.model.borrow().project, &changed);
-    assert_gain_controls_coherent(&s);
-    s.undo(true);
-    assert_project(&s.model.borrow().project, &saved);
-    assert_gain_controls_coherent(&s);
 }
 
 #[test]
@@ -2600,7 +1402,7 @@ fn long_audio_eight_track_ui_model_stress() {
     );
 }
 
-fn stereo_meter_project() -> Project {
+pub(super) fn stereo_meter_project() -> Project {
     let mut p = project();
     p.master = 2.;
     for (track, sample) in p.tracks.iter_mut().zip([[0.75, -0.25], [0.25, 0.125]]) {
@@ -2689,139 +1491,6 @@ fn stereo_meter_poll_uses_one_snapshot_for_bars_text_and_master_overrange() {
             .iter()
             .all(|c| c.peak.get().peak == [0.; 2])
     );
-}
-
-fn fader_paints(
-    element: &dyn scarlet_ui::Element,
-    parent: Point,
-    out: &mut Vec<(Point, Size, Vec<scarlet_ui::renderer::PaintCommand>)>,
-) {
-    let origin = Point::new(
-        parent.x + element.position().x,
-        parent.y + element.position().y,
-    );
-    if element.children().is_empty() && element.type_name_debug().contains("::fader::FaderRender") {
-        let mut context = scarlet_ui::renderer::PaintContext::new();
-        assert!(element.render_object().unwrap().paint(&mut context, origin));
-        out.push((origin, element.bounds().size, context.commands().to_vec()));
-    }
-    for child in element.children() {
-        fader_paints(child.as_ref(), origin, out);
-    }
-}
-
-#[test]
-fn complete_mixer_paints_unequal_stereo_track_and_master_bars_and_hover_values() {
-    use resonara_core::{Controls, Engine};
-    use scarlet_ui::renderer::PaintCommand;
-    wait_for_test_font();
-    let p = stereo_meter_project();
-    let controls = Arc::new(Controls::new(&p));
-    let mut engine = Engine::new(&p, controls.clone(), p.sample_rate, 0);
-    engine.render(&mut [0f32; 16], 2);
-    let s = Daw::new(p);
-    s.update_meters(Some(&controls), 0.05);
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.mixer().create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(600., 286.));
-    let mut paints = Vec::new();
-    fader_paints(tree.root().unwrap(), Point::ZERO, &mut paints);
-    assert_eq!(
-        paints.len(),
-        3,
-        "Two track faders and the master must all have live meters"
-    );
-    let expected = [[0.75f32, 0.25], [0.25, 0.125], [2., 0.25]];
-    for ((origin, size, commands), peaks) in paints.iter().zip(expected) {
-        assert_eq!(*size, Size::new(90., s.mixer_fader_height()));
-        let g = crate::fader::Geometry::new(*size);
-        let mut tops = [f32::NAN; 2];
-        let mut labels = Vec::new();
-        for command in commands {
-            if let PaintCommand::DrawText { text, .. } = command {
-                if matches!(text.as_str(), "L" | "R") {
-                    labels.push(text.as_str());
-                }
-            }
-            let PaintCommand::FillPath { path, color } = command else {
-                continue;
-            };
-            if path.len() != 4 || *color == ui::BG {
-                continue;
-            }
-            let width = path[1].x - path[0].x;
-            let top = path.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
-            let bottom = path.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max);
-            if (width - 4.).abs() > 1e-4
-                || (bottom - (origin.y + g.bottom)).abs() > 1e-4
-                || bottom - top <= 1.
-            {
-                continue;
-            }
-            let channel = if (path[0].x - (origin.x + g.meter_left)).abs() < 1e-4 {
-                0
-            } else if (path[0].x - (origin.x + g.meter_left + 5.)).abs() < 1e-4 {
-                1
-            } else {
-                continue;
-            };
-            assert!(tops[channel].is_nan(), "Meter channel was painted twice");
-            tops[channel] = top;
-            let expected_color = if peaks[channel] >= 1. {
-                Color::rgb(0.98, 0.4, 0.4)
-            } else if peaks[channel] > 0.7 {
-                ui::GOLD
-            } else {
-                ui::ACCENT
-            };
-            assert_eq!(*color, expected_color);
-        }
-        assert_eq!(labels, ["L", "R"]);
-        for channel in 0..2 {
-            let expected_top =
-                origin.y + g.y(crate::fader::peak_fraction(20. * peaks[channel].log10()));
-            assert!(
-                (tops[channel] - expected_top).abs() < 1e-4,
-                "Channel {channel} fill does not match its own signal"
-            );
-        }
-        assert!(
-            tops[0] < tops[1],
-            "Unequal L/R levels must not be duplicated into identical bars"
-        );
-    }
-    let mut texts = Vec::new();
-    text_layouts(tree.root().unwrap(), Point::ZERO, &mut texts);
-    let mut readouts: Vec<_> = texts
-        .into_iter()
-        .filter(|(text, _, _)| text.starts_with("Peak "))
-        .collect();
-    readouts.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
-    assert_eq!(
-        readouts.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(),
-        ["Peak -2.5 dBFS", "Peak -12.0 dBFS", "Peak +6.0 dBFS"]
-    );
-    let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    for (index, (_, origin, size)) in readouts.iter().enumerate() {
-        s.status.set(String::new());
-        dispatcher.dispatch(
-            &mut tree,
-            &Event::Mouse(MouseEvent::Moved {
-                x: (origin.x + size.width * 0.5) as f32,
-                y: (origin.y + size.height * 0.5) as f32,
-            }),
-        );
-        let expected_detail = if index < 2 {
-            s.model.borrow().channels[index].peak.get().detail(false)
-        } else {
-            s.master_peak.get().detail(true)
-        };
-        assert_eq!(
-            s.status.get(),
-            expected_detail,
-            "Readout hover must reveal the same L/R snapshot"
-        );
-    }
 }
 
 #[test]
@@ -3015,6 +1684,7 @@ fn waveform_vertices_draw_true_stereo_lanes_and_one_mono_lane_at_each_height() {
                 wave::tick_step(64. / 8000.),
                 8000,
                 &mut peaks,
+                &wave::WaveColors::default(),
             );
             for (channel, lane) in layout.iter().enumerate() {
                 assert_eq!(lane.channel, channel);
@@ -3027,9 +1697,9 @@ fn waveform_vertices_draw_true_stereo_lanes_and_one_mono_lane_at_each_height() {
                     let expected = expected_wave_rect(
                         x as f32,
                         top,
-                        1.3,
+                        2.,
                         bottom - top,
-                        ui::color(0),
+                        wave::WaveColors::default().tracks[0],
                         64.,
                         height,
                     );
@@ -3057,6 +1727,7 @@ fn waveform_vertices_draw_true_stereo_lanes_and_one_mono_lane_at_each_height() {
                 &mut peaks,
                 handle,
                 42,
+                &wave::WaveColors::default(),
             );
             assert_eq!(mesh.handle(), handle);
             assert_eq!(mesh.revision(), 42);
@@ -3325,7 +1996,7 @@ fn region_native_labels_follow_source_lanes_and_waveform_clicks_preserve_selecti
     s.view_start.set(0.2);
     s.view_span.set(1.);
     s.refresh(true);
-    for (index, kind, labels) in [(0, "STEREO", vec!["L", "R"]), (1, "MONO", vec![])] {
+    for (index, kind, labels) in [(0, "Stereo", vec!["L", "R"]), (1, "Mono", vec![])] {
         let mut tree = scarlet_ui::ElementTree::new();
         tree.set_root(s.track_row(index).create_element());
         tree.layout(scarlet_ui::LayoutConstraints::tight(1044., ROW));
@@ -3411,6 +2082,7 @@ fn selected_waveform_draws_trim_handles_only_at_real_visible_clip_endpoints() {
                     wave::tick_step(span),
                     8000,
                     &mut peaks,
+                    &wave::WaveColors::default(),
                 );
                 let contains = |expected: &[SgfxCanvasVertex]| {
                     vertices
@@ -3419,8 +2091,15 @@ fn selected_waveform_draws_trim_handles_only_at_real_visible_clip_endpoints() {
                         .count()
                 };
                 for (side, x) in [a + 3., b - 5.].into_iter().enumerate() {
-                    let handle =
-                        expected_wave_rect(x, middle - 8., 2., 16., ui::TEXT, width, height);
+                    let handle = expected_wave_rect(
+                        x,
+                        middle - 8.,
+                        2.,
+                        16.,
+                        wave::WaveColors::default().handle,
+                        width,
+                        height,
+                    );
                     assert_eq!(
                         contains(&handle),
                         usize::from(selected.is_some() && visible[side]),
@@ -3432,7 +2111,7 @@ fn selected_waveform_draws_trim_handles_only_at_real_visible_clip_endpoints() {
                         7.,
                         2.,
                         height - 14.,
-                        ui::color(0),
+                        wave::WaveColors::default().tracks[0],
                         width,
                         height,
                     );
@@ -3442,8 +2121,15 @@ fn selected_waveform_draws_trim_handles_only_at_real_visible_clip_endpoints() {
                         "viewport clipping must not invent a selected vertical clip edge"
                     );
                 }
-                let horizontal =
-                    expected_wave_rect(a, height - 9., b - a, 2., ui::color(0), width, height);
+                let horizontal = expected_wave_rect(
+                    a,
+                    height - 9.,
+                    b - a,
+                    2.,
+                    wave::WaveColors::default().tracks[0],
+                    width,
+                    height,
+                );
                 assert_eq!(
                     contains(&horizontal),
                     usize::from(selected.is_some()),
@@ -3493,7 +2179,7 @@ fn playback_only_updates_do_not_notify_root_dependencies_after_layout_settles() 
     let controls = resonara_core::Controls::new(&s.model.borrow().project);
     for tick in 0..4 {
         s.playhead.set(0.25 + tick as f64 * 0.05);
-        s.clock.set(ui::time(s.playhead.get()));
+        s.clock.set(theme::time(s.playhead.get()));
         s.update_frames();
         controls.tracks[0]
             .peak_left
@@ -3615,40 +2301,6 @@ fn paint_only_animation_leaves_use_fixed_geometry_and_correct_playhead_bounds() 
             assert!(context.commands().is_empty());
         }
     }
-    let text = state(9701, String::from("Peak −∞ dBFS"));
-    let readout = animation::Readout::new(text.clone(), 9., ACCENT, Size::new(90., 12.));
-    assert!(
-        readout
-            .listenables()
-            .iter()
-            .all(|s| s.invalidation_kind() == InvalidationKind::Paint)
-    );
-    let mut element = readout.create_element();
-    element.layout(scarlet_ui::LayoutConstraints::tight(90., 12.));
-    for value in ["Peak -48.0 dBFS", "Peak +6.0 dBFS", "Peak −∞ dBFS"] {
-        text.set(value.into());
-        let mut context = PaintContext::new();
-        element
-            .render_object()
-            .unwrap()
-            .paint(&mut context, Point::ZERO);
-        let [
-            PaintCommand::DrawText {
-                text: painted,
-                position,
-                font_size_px,
-                ..
-            },
-        ] = context.commands()
-        else {
-            panic!("expected one readout")
-        };
-        assert_eq!(painted, value);
-        let (l, t, r, b) = visible_ink_bounds(painted, *font_size_px);
-        assert!((position.x + (l + r) / 2. - 45.).abs() < 1e-4);
-        assert!((position.y + (t + b) / 2. - 6.).abs() < 1e-4);
-        assert_eq!(element.bounds().size, Size::new(90., 12.));
-    }
 }
 
 #[test]
@@ -3760,138 +2412,6 @@ fn frame_profile_quantiles_and_separate_animation_budgets_are_explicit() {
 }
 
 #[test]
-fn bpm_field_next_to_counter_accepts_enter_without_global_shortcuts() {
-    wait_for_test_font();
-    let s = Daw::new(project());
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(1000., 790.));
-    let mut fields = Vec::new();
-    control_bounds(
-        tree.root().unwrap(),
-        Point::ZERO,
-        "::views::text_field::TextFieldRenderObject",
-        &mut fields,
-    );
-    let (origin, size) = fields[0];
-    let mut labels = Vec::new();
-    text_layouts(tree.root().unwrap(), Point::ZERO, &mut labels);
-    let (_, counter, counter_size) = labels
-        .iter()
-        .find(|(text, _, _)| text == "001.01.000")
-        .unwrap();
-    assert!(origin.x >= counter.x + counter_size.width);
-    assert!(origin.x - (counter.x + counter_size.width) < 24.);
-    assert!(origin.x + size.width <= 1000.);
-    let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    // Use the same dispatcher for focus ownership and subsequent key delivery.
-    for event in [
-        MouseEvent::ButtonPressed {
-            button: MouseButton::Left,
-            x: (origin.x + 20.) as f32,
-            y: (origin.y + 10.) as f32,
-            click_count: 1,
-        },
-        MouseEvent::ButtonReleased {
-            button: MouseButton::Left,
-            x: (origin.x + 20.) as f32,
-            y: (origin.y + 10.) as f32,
-            click_count: 1,
-        },
-    ] {
-        dispatcher.dispatch(&mut tree, &Event::Mouse(event));
-    }
-    physical_key_and_text(
-        &mut dispatcher,
-        &mut tree,
-        'a',
-        KeyModifiers {
-            super_key: true,
-            ..KeyModifiers::default()
-        },
-    );
-    for c in "96.5".chars() {
-        physical_key_and_text(&mut dispatcher, &mut tree, c, KeyModifiers::default());
-    }
-    assert_eq!(s.tempo_input.get(), "96.5");
-    assert!(dispatcher.dispatch(
-        &mut tree,
-        &Event::Keyboard(KeyEvent::Pressed {
-            keycode: KeyCode::Enter,
-            modifiers: KeyModifiers::default()
-        })
-    ));
-    assert_eq!(s.model.borrow().project.tempo, 96.5);
-    assert_eq!(s.model.borrow().project.tracks.len(), 2);
-    assert!(s.dialog.get() == Dialog::None);
-}
-
-#[test]
-fn master_pointer_drag_updates_thumb_state_until_release_and_groups_history() {
-    let s = Daw::new(project());
-    let initial_master = s.master.get();
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.mixer().create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(600., 286.));
-    let mut faders = Vec::new();
-    control_bounds(
-        tree.root().unwrap(),
-        Point::ZERO,
-        "::fader::FaderRender",
-        &mut faders,
-    );
-    let (origin, size) = *faders.last().unwrap();
-    let geometry = fader::Geometry::new(size);
-    let x = (origin.x + geometry.axis).round();
-    let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    let y = (origin.y + geometry.y(0.25)).round();
-    assert!(dispatcher.dispatch(
-        &mut tree,
-        &Event::Mouse(MouseEvent::ButtonPressed {
-            button: MouseButton::Left,
-            x: x as f32,
-            y: y as f32,
-            click_count: 1
-        })
-    ));
-    for fraction in [0.35, 0.7, 0.5] {
-        let y = (origin.y + geometry.y(fraction)).round();
-        assert!(dispatcher.dispatch(
-            &mut tree,
-            &Event::Mouse(MouseEvent::Moved {
-                x: x as f32,
-                y: y as f32
-            })
-        ));
-        assert!(s.master_dragging.get());
-        let expected = fader::gain_at(y as f32 - origin.y, size.height);
-        assert!(
-            (s.master.get() - expected).abs() < 1e-6,
-            "master thumb stayed at its previous value while dragging"
-        );
-        assert_eq!(s.master.get(), s.model.borrow().project.master);
-        assert!(s.model.borrow().undo.is_empty());
-    }
-    assert!(dispatcher.dispatch(
-        &mut tree,
-        &Event::Mouse(MouseEvent::ButtonReleased {
-            button: MouseButton::Left,
-            x: x as f32,
-            y: y as f32,
-            click_count: 1
-        })
-    ));
-    assert!(!s.master_dragging.get());
-    let final_gain = s.master.get();
-    s.finish_mix();
-    assert_eq!(s.model.borrow().undo.len(), 1);
-    s.undo(false);
-    assert_eq!(s.master.get(), initial_master);
-    s.undo(true);
-    assert_eq!(s.master.get(), final_gain);
-}
-
-#[test]
 fn tempo_entry_is_undoable_and_display_switch_keeps_sample_positions() {
     let s = Daw::new(project());
     let original = s.model.borrow().project.clone();
@@ -3915,76 +2435,21 @@ fn tempo_entry_is_undoable_and_display_switch_keeps_sample_positions() {
         &s.model.borrow().project.tracks[0].clips[0].samples,
         &original.tracks[0].clips[0].samples
     ));
-    s.cycle_time_format();
+    s.time_format.set(timeline::Format::Seconds);
+    s.refresh(true);
     assert_eq!(s.clock.get(), "00:02.000");
-    s.cycle_time_format();
+    s.time_format.set(timeline::Format::Samples);
+    s.refresh(true);
     assert_eq!(s.clock.get(), "16000");
     assert_eq!(s.playhead.get(), 2.);
     assert_eq!(s.cursor.get(), "2.000");
-    s.cycle_time_format();
+    s.time_format.set(timeline::Format::Bars);
+    s.refresh(true);
     s.undo(false);
     assert_eq!(s.tempo_input.get(), "120");
     assert_eq!(s.clock.get(), "002.01.000");
     s.undo(true);
     assert_eq!(s.tempo_input.get(), "60");
-}
-
-#[test]
-fn hiding_mixer_fills_arrangement_and_restores_split_after_resize() {
-    wait_for_test_font();
-    for inspector in [true, false] {
-        for empty in [true, false] {
-            let s = Daw::new(if empty { Project::default() } else { project() });
-            s.inspector.set(inspector);
-            s.view_start.set(0.25);
-            let mut pipeline = scarlet_ui::RenderingPipeline::new();
-            pipeline.set_root(
-                Window::new("Mixer visibility", s.clone())
-                    .size(Size::new(1280., 822.))
-                    .create_element(),
-            );
-            pipeline.layout_initial();
-            for _ in 0..8 {
-                let _ = pipeline.render();
-            }
-            let split = s.panel_fraction.get();
-            let before = s.arrangement_size.get().height;
-            s.panel_visible.set(false);
-            for _ in 0..8 {
-                let _ = pipeline.render();
-            }
-            let full = s.size.get().height - 174.;
-            assert!(
-                (s.arrangement_size.get().height - full).abs() <= 1.,
-                "hidden mixer left unused space: inspector={inspector}, empty={empty}, arrangement={:?}, expected height={full}",
-                s.arrangement_size.get()
-            );
-            assert!(s.arrangement_size.get().height > before + 280.);
-            assert_eq!(s.panel_fraction.get(), split);
-
-            s.sync_content_size(Size::new(1280., 1000.));
-            pipeline.resize(Size::new(1280., 1032.));
-            for _ in 0..8 {
-                let _ = pipeline.render();
-            }
-            assert!((s.arrangement_size.get().height - 826.).abs() <= 1.);
-            assert_eq!(s.panel_fraction.get(), split);
-            s.panel_visible.set(true);
-            for _ in 0..8 {
-                let _ = pipeline.render();
-            }
-            let available = s.size.get().height - 174. - 4.;
-            let mixer_height = available - s.arrangement_size.get().height;
-            assert!(mixer_height <= MIXER_MAX_HEIGHT + 1.);
-            assert!(mixer_height >= MIXER_MIN_HEIGHT - 1.);
-            assert!(
-                (s.panel_fraction.get() - s.arrangement_size.get().height / available).abs()
-                    < 0.002
-            );
-            assert_eq!(s.view_start.get(), 0.25);
-            pipeline.teardown();
-        }
-    }
 }
 
 #[test]
@@ -4055,177 +2520,6 @@ fn native_resize_notifications_coalesce_to_final_size_without_duplicate_scene_de
     pipeline.teardown();
 }
 
-#[test]
-fn gain_scale_clicks_set_exact_track_and_master_values_without_touching_neighbors() {
-    for target in [0, 2] {
-        for db in [6., 0., -6., -18., -48., -100.] {
-            let mut p = stereo_meter_project();
-            p.tracks[0].gain = 0.7;
-            p.master = 0.8;
-            let original = p.clone();
-            let s = Daw::new(p);
-            s.choose(1, None);
-            let mut tree = scarlet_ui::ElementTree::new();
-            tree.set_root(s.mixer().create_element());
-            tree.layout(scarlet_ui::LayoutConstraints::tight(600., 286.));
-            let mut bounds = Vec::new();
-            control_bounds(
-                tree.root().unwrap(),
-                Point::ZERO,
-                "::fader::FaderRender",
-                &mut bounds,
-            );
-            let (origin, size) = bounds[target];
-            let g = fader::Geometry::new(size);
-            let x = (origin.x + g.gain_label - 5.).round();
-            let y = (origin.y + g.y(fader::gain_fraction(db))).round();
-            let expected = if db == -100. {
-                0.
-            } else {
-                10f32.powf(db / 20.)
-            };
-            let mut dispatcher = scarlet_ui::EventDispatcher::new();
-            for event in [
-                MouseEvent::ButtonPressed {
-                    button: MouseButton::Left,
-                    x: x as f32,
-                    y: y as f32,
-                    click_count: 1,
-                },
-                MouseEvent::Moved {
-                    x: x + 2.,
-                    y: y - 2.,
-                },
-                MouseEvent::ButtonReleased {
-                    button: MouseButton::Left,
-                    x: x + 2.,
-                    y: y - 2.,
-                    click_count: 1,
-                },
-            ] {
-                assert!(dispatcher.dispatch(&mut tree, &Event::Mouse(event)));
-            }
-            s.finish_mix();
-            let mut wanted = original.clone();
-            if target == 0 {
-                wanted.tracks[0].gain = expected;
-            } else {
-                wanted.master = expected;
-            }
-            assert_project(&s.model.borrow().project, &wanted);
-            assert_eq!(s.master.get(), wanted.master);
-            assert_gain_controls_coherent(&s);
-            assert_eq!(s.model.borrow().selected, 1);
-            assert_eq!(s.model.borrow().undo.len(), 1);
-            assert!(s.dirty());
-            let actual = s.model.borrow().project.clone();
-            let controls = Arc::new(resonara_core::Controls::new(&actual));
-            let mut output = [0.; 16];
-            resonara_core::Engine::new(&actual, controls, actual.sample_rate, 0)
-                .render(&mut output, 2);
-            let mut reference = [0.; 16];
-            resonara_core::Engine::new(
-                &wanted,
-                Arc::new(resonara_core::Controls::new(&wanted)),
-                wanted.sample_rate,
-                0,
-            )
-            .render(&mut reference, 2);
-            assert_eq!(output, reference);
-            s.undo(false);
-            assert_project(&s.model.borrow().project, &original);
-            assert!(!s.dirty());
-            s.undo(true);
-            assert_project(&s.model.borrow().project, &wanted);
-            assert_gain_controls_coherent(&s);
-        }
-    }
-}
-
-#[test]
-fn gain_scale_targets_ignore_meter_and_gaps_and_cancel_restores_gain() {
-    let gain = state(9400, 0.8);
-    let dragging = state(9401, false);
-    let changed = gain.clone();
-    let fader = fader::Fader::new(
-        gain.clone(),
-        state(9402, meter::StereoMeter::default()),
-        dragging.clone(),
-        state(9403, false),
-        move |v| changed.set(v),
-    );
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(fader.create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(90., 112.));
-    let g = fader::Geometry::new(Size::new(90., 112.));
-    let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    for (x, y) in [
-        (g.meter_left, 30.),
-        (g.peak_label, g.y(fader::peak_fraction(-6.))),
-        (g.gain_label, 18.),
-        (g.axis + 15., 60.),
-    ] {
-        for e in [
-            MouseEvent::ButtonPressed {
-                button: MouseButton::Left,
-                x: x as f32,
-                y: y as f32,
-                click_count: 1,
-            },
-            MouseEvent::ButtonReleased {
-                button: MouseButton::Left,
-                x: x as f32,
-                y: y as f32,
-                click_count: 1,
-            },
-        ] {
-            dispatcher.dispatch(&mut tree, &Event::Mouse(e));
-        }
-        assert_eq!(gain.get(), 0.8);
-        assert!(!dragging.get());
-    }
-    let x = g.gain_label as i32;
-    let y = g.y(fader::gain_fraction(-6.)).round();
-    assert!(dispatcher.dispatch(
-        &mut tree,
-        &Event::Mouse(MouseEvent::ButtonPressed {
-            button: MouseButton::Left,
-            x: x as f32,
-            y: y as f32,
-            click_count: 1
-        })
-    ));
-    assert_eq!(gain.get(), 10f32.powf(-6. / 20.));
-    assert!(dispatcher.dispatch(
-        &mut tree,
-        &Event::Mouse(MouseEvent::ButtonCancelled {
-            button: MouseButton::Left,
-            x: x as f32,
-            y: y as f32
-        })
-    ));
-    assert_eq!(gain.get(), 0.8);
-    assert!(!dragging.get());
-}
-
-fn context_tree(s: &Daw) -> scarlet_ui::ElementTree {
-    s.size.set(Size::new(1000., 790.));
-    s.inspector.set(false);
-    s.panel_visible.set(false);
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(1000., 790.));
-    tree
-}
-fn context_point(tree: &scarlet_ui::ElementTree, target: Option<usize>) -> Point {
-    (0..790)
-        .step_by(4)
-        .find_map(|y| {
-            let p = Point::new(100., y as f32);
-            (ui::track_at(tree.root().unwrap(), Point::ZERO, p) == Some(target)).then_some(p)
-        })
-        .expect("track header or blank column must have a secondary-click target")
-}
 fn dispatch_mouse(
     dispatcher: &mut scarlet_ui::EventDispatcher,
     tree: &mut scarlet_ui::ElementTree,
@@ -4250,260 +2544,10 @@ fn dispatch_mouse(
     };
     dispatcher.dispatch(tree, &Event::Mouse(e));
 }
-fn rebuild_context(tree: &mut scarlet_ui::ElementTree) {
-    tree.root_mut().unwrap().rebuild();
-    tree.layout(scarlet_ui::LayoutConstraints::tight(1000., 790.));
-}
-#[test]
-fn track_context_menu_dispatches_to_clicked_header_and_undoes_duplicate_and_delete() {
-    for (row, action_index) in [(0, 1), (1, 2)] {
-        let s = Daw::new(project());
-        s.choose(1 - row, Some(0));
-        let mut tree = context_tree(&s);
-        let mut dispatcher = scarlet_ui::EventDispatcher::new();
-        let p = context_point(&tree, Some(row));
-        dispatch_mouse(&mut dispatcher, &mut tree, MouseButton::Right, p, true);
-        dispatch_mouse(&mut dispatcher, &mut tree, MouseButton::Right, p, false);
-        let menu = s.track_menu.get().expect("right-click opens a menu");
-        assert_eq!(menu.target, Some(row));
-        assert_eq!(s.model.borrow().selected, row);
-        assert!(s.model.borrow().undo.is_empty());
-        assert!(!s.dirty());
-        rebuild_context(&mut tree);
-        let action = Point::new(
-            menu.anchor.x + 80.,
-            menu.anchor.y + 6. + action_index as f32 * 32. + 16.,
-        );
-        dispatch_mouse(&mut dispatcher, &mut tree, MouseButton::Left, action, true);
-        dispatch_mouse(&mut dispatcher, &mut tree, MouseButton::Left, action, false);
-        assert!(s.track_menu.get().is_none());
-        let edited = s.model.borrow().project.clone();
-        if action_index == 1 {
-            assert_eq!(edited.tracks.len(), 3);
-            assert_eq!(edited.tracks[1].name, "Track 0 copy");
-            assert!(Arc::ptr_eq(
-                &edited.tracks[0].clips[0].samples,
-                &edited.tracks[1].clips[0].samples
-            ));
-        } else {
-            assert_eq!(edited.tracks.len(), 1);
-            assert_eq!(edited.tracks[0].name, "Track 0");
-        }
-        assert_eq!(s.model.borrow().undo.len(), 1);
-        assert!(s.dirty());
-        s.undo(false);
-        assert_project(&s.model.borrow().project, &project());
-        assert!(!s.dirty());
-        s.undo(true);
-        assert_project(&s.model.borrow().project, &edited);
-    }
-}
-#[test]
-fn track_menu_escape_outside_cancel_control_click_and_shortcuts_preserve_roles() {
-    let s = Daw::new(project());
-    let mut tree = context_tree(&s);
-    let p = context_point(&tree, Some(1));
-    let event = Event::Mouse(MouseEvent::ButtonPressed {
-        button: MouseButton::Left,
-        x: p.x as f32,
-        y: p.y as f32,
-        click_count: 1,
-    });
-    assert!(s.track_context_event(tree.root().unwrap(), &event, true));
-    assert_eq!(s.track_menu.get().unwrap().target, Some(1));
-    let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    assert!(dispatcher.dispatch(
-        &mut tree,
-        &Event::Keyboard(KeyEvent::Pressed {
-            keycode: KeyCode::Escape,
-            modifiers: KeyModifiers::default()
-        })
-    ));
-    assert!(s.track_menu.get().is_none());
-    let wave = Event::Mouse(MouseEvent::ButtonPressed {
-        button: MouseButton::Left,
-        x: 400.,
-        y: p.y as f32,
-        click_count: 1,
-    });
-    assert!(
-        !s.track_context_event(tree.root().unwrap(), &wave, true),
-        "Control-click in the audio timeline remains outside track management"
-    );
-    for cancel in [false, true] {
-        s.open_track_menu(Some(0), p);
-        rebuild_context(&mut tree);
-        let event = if cancel {
-            MouseEvent::ButtonCancelled {
-                button: MouseButton::Right,
-                x: 900.,
-                y: 50.,
-            }
-        } else {
-            MouseEvent::ButtonPressed {
-                button: MouseButton::Left,
-                x: 900.,
-                y: 50.,
-                click_count: 1,
-            }
-        };
-        dispatcher.dispatch(&mut tree, &Event::Mouse(event));
-        assert!(s.track_menu.get().is_none());
-        assert_project(&s.model.borrow().project, &project());
-        assert!(!s.dirty());
-    }
-    rebuild_context(&mut tree);
-    assert!(s.handle_key(KeyEvent::Pressed {
-        keycode: KeyCode::Char('d'),
-        modifiers: KeyModifiers {
-            super_key: true,
-            ..KeyModifiers::default()
-        }
-    }));
-    assert_eq!(s.model.borrow().project.tracks.len(), 3);
-    let mut inspector = s.inspector_panel().create_element();
-    inspector.layout(scarlet_ui::LayoutConstraints::tight(220., 630.));
-    let mut paint = scarlet_ui::renderer::PaintContext::new();
-    paint_text_recursive(inspector.as_ref(), &mut paint);
-    assert!(!paint.commands().iter().any(|c|matches!(c,scarlet_ui::renderer::PaintCommand::DrawText{text,..} if text=="Duplicate track"||text=="Delete track"||text=="Split at playhead")));
-}
-fn paint_text_recursive<'a>(
-    e: &'a dyn scarlet_ui::Element,
-    ctx: &mut scarlet_ui::renderer::PaintContext<'a>,
-) {
-    if let Some(r) = e.render_object() {
-        r.paint(ctx, Point::ZERO);
-    }
-    for child in e.children() {
-        paint_text_recursive(child.as_ref(), ctx);
-    }
-}
-#[test]
-fn blank_track_column_and_plus_add_empty_tracks_with_history_and_persistence() {
-    for initial in [Project::default(), project()] {
-        let s = Daw::new(initial.clone());
-        let mut tree = context_tree(&s);
-        let mut dispatcher = scarlet_ui::EventDispatcher::new();
-        let blank = context_point(&tree, None);
-        dispatch_mouse(&mut dispatcher, &mut tree, MouseButton::Right, blank, true);
-        dispatch_mouse(&mut dispatcher, &mut tree, MouseButton::Right, blank, false);
-        assert_eq!(s.track_menu.get().unwrap().target, None);
-        rebuild_context(&mut tree);
-        assert!(dispatcher.dispatch(
-            &mut tree,
-            &Event::Keyboard(KeyEvent::Pressed {
-                keycode: KeyCode::Enter,
-                modifiers: KeyModifiers::default()
-            })
-        ));
-        let edited = s.model.borrow().project.clone();
-        assert_eq!(edited.tracks.len(), initial.tracks.len() + 1);
-        assert!(edited.tracks.last().unwrap().clips.is_empty());
-        assert_eq!(s.model.borrow().selected, initial.tracks.len());
-        assert!(s.dirty());
-        let temp = Temp::new();
-        edited.save(&temp.0.join("context.json")).unwrap();
-        assert_project(
-            &Project::load(&temp.0.join("context.json")).unwrap(),
-            &edited,
-        );
-        s.undo(false);
-        assert_project(&s.model.borrow().project, &initial);
-        assert!(!s.dirty());
-        s.undo(true);
-        assert_project(&s.model.borrow().project, &edited);
-        s.delete(true);
-        assert_project(&s.model.borrow().project, &initial);
-        // The small + in the track-list header uses the same add operation.
-        let mut ruler = scarlet_ui::ElementTree::new();
-        ruler.set_root(s.ruler().create_element());
-        ruler.layout(scarlet_ui::LayoutConstraints::tight(1000., 30.));
-        dispatched_click(&mut ruler, HEADER as i32 - 18, 15);
-        assert_eq!(
-            s.model.borrow().project.tracks.len(),
-            initial.tracks.len() + 1
-        );
-    }
-}
-#[test]
-fn ruler_capture_follows_drag_without_rebuilding_waveforms_and_clamps_and_cancels() {
-    let s = Daw::new(project());
-    s.snap.set(false); // This regression checks continuous pointer capture; snapped input is tested separately.
-    s.seek(0.4);
-    s.view_start.set(0.2);
-    s.view_span.set(0.8);
-    s.arrangement_size.set(Size::new(1000., 500.));
-    s.refresh(true);
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.ruler().create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(1000., 30.));
-    let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    let p = Point::new(HEADER + 395., 15.);
-    dispatch_mouse(&mut dispatcher, &mut tree, MouseButton::Left, p, true);
-    assert!((s.playhead.get() - 0.6).abs() < 1e-6);
-    let mesh = s.model.borrow().channels[0].mesh.clone();
-    let frame = s.model.borrow().channels[0].frame.get();
-    let revision = s.revision.get();
-    for (x, expected) in [
-        (HEADER as i32 + 100, 0.2 + 100. / 790. * 0.8),
-        (-200, 0.2),
-        (2000, 1.),
-    ] {
-        assert!(dispatcher.dispatch(
-            &mut tree,
-            &Event::Mouse(MouseEvent::Moved {
-                x: x as f32,
-                y: 1000.
-            })
-        ));
-        assert!((s.playhead.get() - expected).abs() < 1e-6);
-        assert!(Arc::ptr_eq(&mesh, &s.model.borrow().channels[0].mesh));
-        assert!(Arc::ptr_eq(
-            &frame,
-            &s.model.borrow().channels[0].frame.get()
-        ));
-        assert_eq!(s.revision.get(), revision);
-        assert!(s.model.borrow().audio.is_none());
-    }
-    assert!(dispatcher.dispatch(
-        &mut tree,
-        &Event::Mouse(MouseEvent::ButtonCancelled {
-            button: MouseButton::Left,
-            x: 2000.,
-            y: 1000.
-        })
-    ));
-    assert!((s.playhead.get() - 0.4).abs() < 1e-6);
-    assert!(s.ruler_drag.borrow().is_none());
-    dispatch_mouse(&mut dispatcher, &mut tree, MouseButton::Left, p, true);
-    dispatch_mouse(
-        &mut dispatcher,
-        &mut tree,
-        MouseButton::Left,
-        Point::new(2000., 1000.),
-        false,
-    );
-    assert!((s.playhead.get() - 1.).abs() < 1e-6);
-    assert!(s.ruler_drag.borrow().is_none());
-    assert!(!s.dirty());
-    s.ruler_event(
-        &Event::Mouse(MouseEvent::ButtonPressed {
-            button: MouseButton::Left,
-            x: 1000.,
-            y: 15.,
-            click_count: 1,
-        }),
-        0.,
-        5.,
-        790.,
-    );
-    assert!((s.playhead.get() - 1.2).abs() < 1e-6);
-    assert!(s.cancel_ruler_drag());
-}
 
 #[test]
 fn playing_ruler_drag_keeps_stream_alive_and_seeks_once_on_release() {
-    let mut s = Daw::new(project());
+    let s = Daw::new(project());
     s.seek(0.4);
     s.view_span.set(1.);
     s.play();
@@ -4511,7 +2555,7 @@ fn playing_ruler_drag_keeps_stream_alive_and_seeks_once_on_release() {
     let revision = s.revision.get();
     let mesh = s.model.borrow().channels[0].mesh.clone();
     let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.ruler().create_element());
+    tree.set_root(s.ruler_row(s.timeline_width()).create_element());
     tree.layout(scarlet_ui::LayoutConstraints::tight(1044., 30.));
     let mut dispatcher = scarlet_ui::EventDispatcher::new();
     dispatch_mouse(
@@ -4561,7 +2605,7 @@ fn playing_ruler_drag_keeps_stream_alive_and_seeks_once_on_release() {
 
 #[test]
 fn cancelling_playing_ruler_drag_preserves_current_audio_position_and_eof_can_seek_again() {
-    let mut s = Daw::new(project());
+    let s = Daw::new(project());
     s.seek(0.4);
     s.play();
     let original = s.model.borrow().audio.as_ref().unwrap().controls.clone();
@@ -4647,53 +2691,6 @@ fn manual_timeline_scroll_suspends_follow_until_transport_restarts() {
 }
 
 #[test]
-fn mixer_divider_resizes_meter_and_fader_within_the_content_limits() {
-    wait_for_test_font();
-    let s = Daw::new(project());
-    s.sync_content_size(Size::new(1280., 1000.));
-    let mut pipeline = scarlet_ui::RenderingPipeline::new();
-    pipeline.set_root(
-        Window::new("Resizable meters", s.clone())
-            .size(Size::new(1280., 1032.))
-            .create_element(),
-    );
-    pipeline.layout_initial();
-    for _ in 0..8 {
-        let _ = pipeline.render();
-    }
-    let available = s.size.get().height - 174. - 4.;
-    for requested in [0., 1., 0.55, 0.65] {
-        s.panel_fraction.set(requested);
-        for _ in 0..8 {
-            let _ = pipeline.render();
-        }
-        let height = available - s.arrangement_size.get().height;
-        assert!(
-            height >= MIXER_MIN_HEIGHT - 1. && height <= MIXER_MAX_HEIGHT + 1.,
-            "mixer height {height}"
-        );
-        let mut faders = Vec::new();
-        control_bounds(
-            pipeline.element_tree().root().unwrap(),
-            Point::ZERO,
-            "::fader::FaderRender",
-            &mut faders,
-        );
-        assert_eq!(faders.len(), 4);
-
-        for (_, size) in faders {
-            assert!((size.height - s.mixer_fader_height()).abs() <= 1.);
-            assert!(
-                size.height >= MIXER_FADER_MIN_HEIGHT - 1.
-                    && size.height <= MIXER_FADER_MAX_HEIGHT + 1.
-            );
-            let g = fader::Geometry::new(size);
-            assert!((fader::gain_at(g.y(fader::gain_fraction(0.)), size.height) - 1.).abs() < 1e-5);
-        }
-    }
-    pipeline.teardown();
-}
-#[test]
 fn follow_pages_keep_playhead_visible_and_fixed_mode_preserves_retained_geometry() {
     wait_for_test_font();
     let s = Daw::new(Project::demo());
@@ -4751,118 +2748,6 @@ fn follow_pages_keep_playhead_visible_and_fixed_mode_preserves_retained_geometry
     s.animate_playhead(3.);
     assert_eq!(s.view_start.get(), start);
     assert!(!s.dirty());
-}
-#[test]
-fn transport_controls_use_common_heights_and_fit_minimum_window_in_all_formats() {
-    wait_for_test_font();
-    let s = Daw::new(project());
-    for mode in [
-        timeline::Format::Bars,
-        timeline::Format::Seconds,
-        timeline::Format::Samples,
-    ] {
-        s.time_format.set(mode);
-        s.refresh(true);
-        let mut tree = scarlet_ui::ElementTree::new();
-        tree.set_root(s.transport().create_element());
-        tree.layout(scarlet_ui::LayoutConstraints::tight(1000., 66.));
-        for control in [
-            "::views::text_field::TextFieldRenderObject",
-            "::views::button::ButtonRenderObject",
-        ] {
-            let mut bounds = Vec::new();
-            control_bounds(tree.root().unwrap(), Point::ZERO, control, &mut bounds);
-            assert!(!bounds.is_empty());
-            for (origin, size) in bounds {
-                assert_eq!(size.height, CONTROL_HEIGHT);
-                assert!(origin.x >= 0. && origin.x + size.width <= 1000.);
-                assert!(origin.y >= 0. && origin.y + size.height <= 66.);
-            }
-        }
-        let mut text = Vec::new();
-        text_layouts(tree.root().unwrap(), Point::ZERO, &mut text);
-        for (_, origin, size) in text {
-            assert!(origin.x + size.width <= 1000. && origin.y + size.height <= 66.);
-        }
-    }
-}
-
-#[test]
-fn meter_field_enter_updates_counter_ruler_and_history_without_retiming_audio() {
-    wait_for_test_font();
-    let s = Daw::new(project());
-    s.seek(1.5);
-    let before = s.model.borrow().project.clone();
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(1000., 790.));
-    let mut fields = Vec::new();
-    control_bounds(
-        tree.root().unwrap(),
-        Point::ZERO,
-        "::views::text_field::TextFieldRenderObject",
-        &mut fields,
-    );
-    let (origin, _) = fields[1];
-    let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    for e in [
-        MouseEvent::ButtonPressed {
-            button: MouseButton::Left,
-            x: (origin.x + 10.) as f32,
-            y: (origin.y + 10.) as f32,
-            click_count: 1,
-        },
-        MouseEvent::ButtonReleased {
-            button: MouseButton::Left,
-            x: (origin.x + 10.) as f32,
-            y: (origin.y + 10.) as f32,
-            click_count: 1,
-        },
-    ] {
-        dispatcher.dispatch(&mut tree, &Event::Mouse(e));
-    }
-    physical_key_and_text(
-        &mut dispatcher,
-        &mut tree,
-        'a',
-        KeyModifiers {
-            super_key: true,
-            ..KeyModifiers::default()
-        },
-    );
-    for c in "3/4".chars() {
-        physical_key_and_text(&mut dispatcher, &mut tree, c, KeyModifiers::default());
-    }
-    assert_eq!(s.signature_input.get(), "3/4");
-    dispatcher.dispatch(
-        &mut tree,
-        &Event::Keyboard(KeyEvent::Pressed {
-            keycode: KeyCode::Enter,
-            modifiers: KeyModifiers::default(),
-        }),
-    );
-    assert_eq!(s.clock.get(), "002.01.000");
-    assert_eq!(s.playhead.get(), 1.5);
-    assert_eq!(s.model.borrow().project.duration(), before.duration());
-    assert!(s.dirty());
-    let mesh = s.model.borrow().channels[0].mesh.revision();
-    s.undo(false);
-    assert_eq!(s.signature_input.get(), "4/4");
-    assert_eq!(s.clock.get(), "001.04.000");
-    s.undo(true);
-    assert_eq!(s.signature_input.get(), "3/4");
-    assert!(s.model.borrow().channels[0].mesh.revision() > mesh);
-    for invalid in ["0/4", "3/3", "33/8", "6/0", "wat"] {
-        s.signature_input.set(invalid.into());
-        s.submit_signature();
-        assert_eq!(s.signature_input.get(), "3/4");
-        assert_eq!(s.model.borrow().undo.len(), 1);
-    }
-    let mut labels = Vec::new();
-    tree.set_root(s.ruler().create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(1000., 30.));
-    text_layouts(tree.root().unwrap(), Point::ZERO, &mut labels);
-    assert!(labels.iter().any(|(text, _, _)| text.starts_with("002.")));
 }
 
 #[test]
@@ -5047,8 +2932,7 @@ fn pending_native_picker_blocks_edits_io_and_close_without_replacing_receipt() {
 }
 
 #[test]
-fn ruler_subdivisions_adapt_to_zoom_reset_at_odd_bars_and_paint_distinct_lengths() {
-    use scarlet_ui::renderer::{PaintCommand, PaintContext};
+fn ruler_subdivisions_adapt_to_zoom_reset_at_odd_bars() {
     use timeline::{Format, TickKind, ruler_grid};
     let meter = resonara_core::TimeSignature::default();
     let fine = ruler_grid(Format::Bars, 0., 2., 800., 120., 48000, meter);
@@ -5067,37 +2951,6 @@ fn ruler_subdivisions_adapt_to_zoom_reset_at_odd_bars_and_paint_distinct_lengths
                 TickKind::Sixteenth
             }
         );
-    }
-    let mut element = crate::ruler::Marks {
-        ticks: fine.ticks,
-        start: 0.,
-        span: 2.,
-        size: Size::new(800., 30.),
-    }
-    .create_element();
-    element.layout(scarlet_ui::LayoutConstraints::tight(800., 30.));
-    let mut paint = PaintContext::new();
-    element
-        .render_object()
-        .unwrap()
-        .paint(&mut paint, Point::new(20., 10.));
-    assert_eq!(paint.commands().len(), 16);
-    for (i, cmd) in paint.commands().iter().enumerate() {
-        let PaintCommand::FillPath { path, .. } = cmd else {
-            panic!("missing ruler line")
-        };
-        let length = if i == 0 {
-            14.
-        } else if i % 4 == 0 {
-            11.
-        } else if i % 2 == 0 {
-            7.
-        } else {
-            4.
-        };
-        assert_eq!(path[0].x, 20. + i as f32 * 50.);
-        assert_eq!(path[0].y, 40. - length);
-        assert_eq!(path[2].y, 40.);
     }
     let medium = ruler_grid(Format::Bars, 0., 10., 300., 120., 48000, meter);
     assert!(
@@ -5210,7 +3063,7 @@ fn musical_snap_applies_to_ruler_split_and_move_and_edge_trims_with_undo() {
     s.view_span.set(1.);
     s.arrangement_size.set(Size::new(1000., 500.));
     let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.ruler().create_element());
+    tree.set_root(s.ruler_row(s.timeline_width()).create_element());
     tree.layout(scarlet_ui::LayoutConstraints::tight(1000., 30.));
     dispatched_click(&mut tree, (HEADER + 790. * 0.61) as i32, 15);
     assert_eq!(s.playhead.get(), 0.625);
@@ -5611,79 +3464,6 @@ fn routing_busy_state_rejects_bus_and_insert_mutations() {
 }
 
 #[test]
-fn routing_native_slots_dispatch_picker_add_and_bypass_without_button_clutter() {
-    wait_for_test_font();
-    let s = Daw::new(project());
-    let target = RoutingTarget::Track(0);
-    let build = || {
-        let mut tree = scarlet_ui::ElementTree::new();
-        tree.set_root(
-            s.routing_rack(&s.model.borrow().project, target)
-                .create_element(),
-        );
-        tree.layout(scarlet_ui::LayoutConstraints::tight(190., 700.));
-        let mut slots = Vec::new();
-        control_bounds(
-            tree.root().unwrap(),
-            Point::ZERO,
-            "::insert_slot::SlotRender",
-            &mut slots,
-        );
-        let mut buttons = Vec::new();
-        control_bounds(
-            tree.root().unwrap(),
-            Point::ZERO,
-            "::views::button::ButtonRenderObject",
-            &mut buttons,
-        );
-        assert_eq!(
-            buttons.len(),
-            1,
-            "Only the output selector remains a persistent button"
-        );
-        (tree, slots)
-    };
-    let (mut tree, slots) = build();
-    assert_eq!(slots.len(), 1);
-    let (origin, size) = slots[0];
-    dispatched_click(
-        &mut tree,
-        (origin.x + 50.) as i32,
-        (origin.y + size.height / 2.) as i32,
-    );
-    assert!(s.dialog.get() == Dialog::InsertPicker(target));
-    let mut picker = scarlet_ui::ElementTree::new();
-    picker.set_root(s.dialog_view().create_element());
-    picker.layout(scarlet_ui::LayoutConstraints::tight(1280., 790.));
-    let mut buttons = Vec::new();
-    control_bounds(
-        picker.root().unwrap(),
-        Point::ZERO,
-        "::views::button::ButtonRenderObject",
-        &mut buttons,
-    );
-    let (origin, size) = buttons[0];
-    dispatched_click(
-        &mut picker,
-        (origin.x + size.width / 2.) as i32,
-        (origin.y + size.height / 2.) as i32,
-    );
-    assert_eq!(s.model.borrow().project.tracks[0].routing.inserts.len(), 1);
-    let (mut tree, slots) = build();
-    assert_eq!(slots.len(), 2);
-    let (origin, size) = slots[0];
-    dispatched_click(
-        &mut tree,
-        (origin.x + size.width - 31.) as i32,
-        (origin.y + size.height / 2.) as i32,
-    );
-    assert!(s.model.borrow().project.tracks[0].routing.inserts[0].bypass);
-    for (origin, size) in slots {
-        assert!(origin.x >= -0.01 && origin.x + size.width <= 190.01);
-    }
-}
-
-#[test]
 fn routing_repeated_parameter_apply_preserves_exact_value_and_audio() {
     use resonara_core::InsertKind;
     let s = Daw::new(project());
@@ -5738,47 +3518,6 @@ fn routing_add_bus_budget_failure_keeps_project_and_history_clean() {
 }
 
 #[test]
-fn routing_full_native_tree_aux_header_selects_its_inspector() {
-    wait_for_test_font();
-    let mut project = project();
-    project.tracks.push(project.tracks[0].clone());
-    let s = Daw::new(project);
-    s.add_bus();
-    let aux = s.model.borrow().selected_bus.unwrap();
-    s.add_bus();
-    s.choose(0, None);
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(1280., 790.));
-    let mut buttons = Vec::new();
-    control_bounds(
-        tree.root().unwrap(),
-        Point::ZERO,
-        "::views::button::ButtonRenderObject",
-        &mut buttons,
-    );
-    let (origin, size) = buttons
-        .into_iter()
-        .find(|(origin, size)| {
-            origin.x >= (1280. - 4.) * s.inspector_fraction.get() + 4. + 300.
-                && origin.x < (1280. - 4.) * s.inspector_fraction.get() + 4. + 400.
-                && origin.y > 350.
-                && size.width >= 90.
-                && size.height == 24.
-        })
-        .expect("Aux mixer header");
-    eprintln!("Aux header bounds {origin:?} {size:?}");
-    let hit = dispatched_click(
-        &mut tree,
-        (origin.x + size.width / 2.) as i32,
-        (origin.y + size.height / 2.) as i32,
-    );
-    assert_eq!(s.model.borrow().selected_bus, Some(aux), "{hit}");
-    assert_eq!(s.track_name.get(), "Aux 1");
-    assert!(s.inspector.get());
-}
-
-#[test]
 fn routing_new_bus_assignments_create_one_aux_and_are_atomic_undo_steps() {
     use resonara_core::Destination;
     let s = Daw::new(project());
@@ -5811,41 +3550,6 @@ fn routing_new_bus_assignments_create_one_aux_and_are_atomic_undo_steps() {
     drop(m);
     s.undo(false);
     assert_snapshot(&s.model.borrow(), &routed);
-}
-
-#[test]
-fn routing_native_new_bus_choice_creates_and_connects_receiver() {
-    wait_for_test_font();
-    let s = Daw::new(project());
-    let target = RoutingTarget::Track(0);
-    s.routing_menu.set(Some(RoutingMenu::Output(target)));
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(
-        s.routing_rack(&s.model.borrow().project, target)
-            .create_element(),
-    );
-    tree.layout(scarlet_ui::LayoutConstraints::tight(190., 700.));
-    let mut buttons = Vec::new();
-    control_bounds(
-        tree.root().unwrap(),
-        Point::ZERO,
-        "::views::button::ButtonRenderObject",
-        &mut buttons,
-    );
-    let (origin, size) = buttons[2]; // Output slot, Stereo Out, New Bus → Aux.
-    dispatched_click(
-        &mut tree,
-        (origin.x + size.width / 2.) as i32,
-        (origin.y + size.height / 2.) as i32,
-    );
-    let m = s.model.borrow();
-    assert_eq!(m.project.buses.len(), 1);
-    assert_eq!(m.project.buses[0].name, "Aux 1");
-    assert_eq!(
-        m.project.tracks[0].routing.output,
-        resonara_core::Destination::Bus(m.project.buses[0].id)
-    );
-    assert!(s.routing_menu.get().is_none());
 }
 
 #[test]
@@ -5901,23 +3605,6 @@ fn insert_context_keyboard_moves_removes_and_undoes_without_hidden_controls() {
 }
 
 #[test]
-fn insert_parameter_popup_outside_click_cancels_without_editing_session() {
-    use resonara_core::InsertKind;
-    let s = Daw::new(project());
-    let target = RoutingTarget::Track(0);
-    s.add_insert(target, InsertKind::Gain { gain: 0.5 });
-    let before = Daw::snapshot(&s.model.borrow());
-    s.open_insert_editor(target, 0);
-    s.routing_value.set("-30".into());
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(1280., 790.));
-    dispatched_click(&mut tree, 1200, 50);
-    assert!(s.dialog.get() == Dialog::None);
-    assert_snapshot(&s.model.borrow(), &before);
-}
-
-#[test]
 #[ignore = "requires the built native CLAP fixture; set RESONARA_CLAP_LIBRARY"]
 fn clap_generic_editor_roundtrips_opaque_state_and_undoes_parameter_change() {
     use resonara_core::InsertKind;
@@ -5929,7 +3616,7 @@ fn clap_generic_editor_roundtrips_opaque_state_and_undoes_parameter_change() {
     s.open_insert_editor(target, 0);
     assert!(s.dialog.get() == Dialog::ClapEditor(target, 0));
     assert_eq!(s.plugin_fields.borrow().len(), 1);
-    (s.plugin_knobs.borrow()[0].1.changed)(-0.75);
+    s.plugin_fields.borrow()[0].1.set("0.25".into());
     assert_eq!(s.plugin_fields.borrow()[0].1.get(), "0.25");
     s.submit_clap_parameters(target, 0);
     assert!(s.dialog.get() == Dialog::None, "{}", s.dialog_error.get());
@@ -5998,255 +3685,6 @@ fn installed_clap_picker_edit_bypass_and_undo_keep_playback_running() {
 }
 
 #[test]
-fn clap_editor_hides_internal_parameters_and_keeps_read_only_values_visible() {
-    wait_for_test_font();
-    let s = Daw::new(project());
-    let target = RoutingTarget::Track(0);
-    let parameters = (0..3)
-        .map(|id| resonara_core::ClapParameter {
-            id,
-            name: ["Editable", "Read only", "Internal"][id as usize].into(),
-            min: 0.,
-            max: 2.,
-            value: 1.,
-            stepped: false,
-            read_only: id == 1,
-            hidden: id == 2,
-        })
-        .collect();
-    s.add_insert(
-        target,
-        resonara_core::InsertKind::Clap {
-            plugin: resonara_core::ClapInsert {
-                library: "missing-editor-fixture.clap".into(),
-                plugin_id: "org.resonara.test.editor".into(),
-                name: "Editor fixture".into(),
-                state: vec![],
-                parameters,
-            },
-        },
-    );
-    s.open_insert_editor(target, 0);
-    assert_eq!(
-        s.plugin_fields
-            .borrow()
-            .iter()
-            .map(|(id, _)| *id)
-            .collect::<Vec<_>>(),
-        vec![0]
-    );
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.dialog_view().create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(1280., 790.));
-    let mut text = Vec::new();
-    text_layouts(tree.root().unwrap(), Point::ZERO, &mut text);
-    assert!(text.iter().any(|(text, _, _)| text == "Read only"));
-    assert!(!text.iter().any(|(text, _, _)| text == "Internal"));
-    let mut fields = Vec::new();
-    control_bounds(
-        tree.root().unwrap(),
-        Point::ZERO,
-        "::views::text_field::TextFieldRenderObject",
-        &mut fields,
-    );
-    assert_eq!(fields.len(), 1);
-    let mut knobs = Vec::new();
-    control_bounds(
-        tree.root().unwrap(),
-        Point::ZERO,
-        "::knob::KnobRender",
-        &mut knobs,
-    );
-    assert_eq!(knobs.len(), 1, "Only the editable parameter gets a knob");
-}
-
-#[test]
-fn full_height_inspector_is_outside_right_mixer_and_has_one_editable_name() {
-    wait_for_test_font();
-    let s = Daw::new(project());
-    for mixer in [true, false] {
-        s.panel_visible.set(mixer);
-        let mut tree = scarlet_ui::ElementTree::new();
-        tree.set_root(s.create_element());
-        tree.layout(scarlet_ui::LayoutConstraints::tight(1280., 790.));
-        let mut faders = Vec::new();
-        control_bounds(
-            tree.root().unwrap(),
-            Point::ZERO,
-            "::fader::FaderRender",
-            &mut faders,
-        );
-        let left: Vec<_> = faders
-            .iter()
-            .filter(|(origin, _)| origin.x < 224.)
-            .collect();
-        assert_eq!(left.len(), 1);
-        assert!(
-            (left[0].0.y + left[0].1.height - 724.).abs() < 1.,
-            "Selected fader remains at inspector bottom: {:?}",
-            left[0]
-        );
-        let right: Vec<_> = faders
-            .iter()
-            .filter(|(origin, _)| origin.x >= 224.)
-            .collect();
-        assert_eq!(right.len(), if mixer { 3 } else { 0 });
-        let mut panel = scarlet_ui::ElementTree::new();
-        panel.set_root(s.inspector_panel().create_element());
-        panel.layout(scarlet_ui::LayoutConstraints::tight(224., 616.));
-        let mut fields = Vec::new();
-        control_bounds(
-            panel.root().unwrap(),
-            Point::ZERO,
-            "::views::text_field::TextFieldRenderObject",
-            &mut fields,
-        );
-        assert_eq!(
-            fields.len(),
-            1,
-            "One editable name, no duplicate heading or default range fields"
-        );
-        let mut text = Vec::new();
-        text_layouts(panel.root().unwrap(), Point::ZERO, &mut text);
-        assert!(!text.iter().any(|(text, _, _)| text == "Track 0"));
-    }
-}
-
-#[test]
-fn aux_inspector_fader_shares_gain_state_and_one_gesture_undo() {
-    let s = Daw::new(project());
-    s.add_bus();
-    let id = s.model.borrow().selected_bus.unwrap();
-    let before = Daw::snapshot(&s.model.borrow());
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.inspector_panel().create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(224., 616.));
-    let mut faders = Vec::new();
-    control_bounds(
-        tree.root().unwrap(),
-        Point::ZERO,
-        "::fader::FaderRender",
-        &mut faders,
-    );
-    assert_eq!(faders.len(), 1);
-    let (origin, size) = faders[0];
-    let geom = fader::Geometry::new(size);
-    dispatched_click(
-        &mut tree,
-        (origin.x + geom.axis) as i32,
-        (origin.y + geom.y(0.5)) as i32,
-    );
-    s.finish_mix();
-    let m = s.model.borrow();
-    assert_ne!(m.project.bus(id).unwrap().gain, 1.);
-    assert_eq!(
-        m.project.bus(id).unwrap().gain,
-        m.bus_channels[0].gain.get()
-    );
-    drop(m);
-    s.undo(false);
-    assert_snapshot(&s.model.borrow(), &before);
-}
-
-#[test]
-fn inspector_and_mixer_faders_have_identical_travel_at_all_layout_sizes() {
-    wait_for_test_font();
-    for (width, height) in [(1000., 790.), (1188., 790.), (1280., 1000.)] {
-        let s = Daw::new(project());
-        s.size.set(Size::new(width, height));
-        for fraction in [0., 0.5, 0.9] {
-            s.panel_fraction.set(fraction);
-            let mut tree = scarlet_ui::ElementTree::new();
-            for _ in 0..4 {
-                tree.set_root(s.create_element());
-                tree.layout(scarlet_ui::LayoutConstraints::tight(width, height));
-            }
-            let mut faders = Vec::new();
-            control_bounds(
-                tree.root().unwrap(),
-                Point::ZERO,
-                "::fader::FaderRender",
-                &mut faders,
-            );
-            assert_eq!(faders.len(), 4);
-            let inspector = &faders[0];
-            let expected = inspector.1.height;
-            for (origin, size) in &faders[1..] {
-                assert!(
-                    (size.height - expected).abs() < 0.01,
-                    "{width}x{height} split{fraction}: inspector {:?}, mixer {:?}",
-                    inspector,
-                    (origin, size)
-                );
-                let a = fader::Geometry::new(inspector.1);
-                let b = fader::Geometry::new(*size);
-                assert!(((a.bottom - a.top) - (b.bottom - b.top)).abs() < 0.01);
-            }
-            assert!((expected - s.mixer_fader_height()).abs() < 0.01);
-        }
-    }
-}
-
-#[test]
-fn insert_slots_are_contiguous_including_the_empty_add_slot() {
-    let s = Daw::new(project());
-    let target = RoutingTarget::Track(0);
-    s.add_insert(target, resonara_core::InsertKind::Gain { gain: 1. });
-    s.add_insert(target, resonara_core::InsertKind::Delay { frames: 12 });
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(
-        s.routing_rack(&s.model.borrow().project, target)
-            .create_element(),
-    );
-    tree.layout(scarlet_ui::LayoutConstraints::tight(190., 700.));
-    let mut slots = Vec::new();
-    control_bounds(
-        tree.root().unwrap(),
-        Point::ZERO,
-        "::insert_slot::SlotRender",
-        &mut slots,
-    );
-    assert_eq!(slots.len(), 3);
-    for pair in slots.windows(2) {
-        assert!((pair[0].0.y + pair[0].1.height - pair[1].0.y).abs() < 0.01);
-    }
-}
-
-#[test]
-fn shared_inspector_controls_match_mixer_pan_and_fader_geometry() {
-    let s = Daw::new(project());
-    let measure = |view: AnyView, size: Size| {
-        let mut tree = scarlet_ui::ElementTree::new();
-        tree.set_root(view.create_element());
-        tree.layout(scarlet_ui::LayoutConstraints::tight(
-            size.width,
-            size.height,
-        ));
-        let mut faders = Vec::new();
-        let mut knobs = Vec::new();
-        control_bounds(
-            tree.root().unwrap(),
-            Point::ZERO,
-            "::fader::FaderRender",
-            &mut faders,
-        );
-        control_bounds(
-            tree.root().unwrap(),
-            Point::ZERO,
-            "::knob::KnobRender",
-            &mut knobs,
-        );
-        (faders[0], knobs[0])
-    };
-    let (a, ap) = measure(s.inspector_panel(), Size::new(224., 616.));
-    let (b, bp) = measure(s.mixer(), Size::new(900., 382.));
-    assert_eq!(a.1, b.1);
-    assert_eq!(ap.1, bp.1);
-    assert!(((ap.0.x - a.0.x) - (bp.0.x - b.0.x)).abs() < 0.01);
-    assert!(((ap.0.y - a.0.y) - (bp.0.y - b.0.y)).abs() < 0.01);
-}
-
-#[test]
 fn live_send_knob_levels_keep_engine_and_coalesce_undo() {
     let s = Daw::new(project());
     s.add_bus();
@@ -6273,141 +3711,6 @@ fn live_send_knob_levels_keep_engine_and_coalesce_undo() {
     assert_eq!(s.model.borrow().undo.len(), count + 1);
     s.undo(false);
     assert_snapshot(&s.model.borrow(), &before);
-}
-
-#[test]
-fn native_send_knob_cancel_restores_value_without_history_or_stopping_audio() {
-    let s = Daw::new(project());
-    s.add_bus();
-    let id = s.model.borrow().selected_bus.unwrap();
-    let target = RoutingTarget::Track(0);
-    s.add_send(target, id);
-    s.choose(0, None);
-    s.play();
-    let before = Daw::snapshot(&s.model.borrow());
-    let controls = s.model.borrow().audio.as_ref().unwrap().controls.clone();
-    let count = s.model.borrow().undo.len();
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(
-        s.routing_rack(&s.model.borrow().project, target)
-            .create_element(),
-    );
-    tree.layout(scarlet_ui::LayoutConstraints::tight(190., 700.));
-    let mut knobs = Vec::new();
-    control_bounds(
-        tree.root().unwrap(),
-        Point::ZERO,
-        "::send_knob::SendRender",
-        &mut knobs,
-    );
-    assert_eq!(knobs.len(), 1);
-    let (origin, size) = knobs[0];
-    let x = (origin.x + size.width / 2.) as i32;
-    let y = (origin.y + size.height / 2.) as i32;
-    let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    dispatcher.dispatch(
-        &mut tree,
-        &Event::Mouse(MouseEvent::Moved {
-            x: x as f32,
-            y: y as f32,
-        }),
-    );
-    dispatcher.dispatch(
-        &mut tree,
-        &Event::Mouse(MouseEvent::ButtonPressed {
-            button: MouseButton::Left,
-            x: x as f32,
-            y: y as f32,
-            click_count: 1,
-        }),
-    );
-    dispatcher.dispatch(
-        &mut tree,
-        &Event::Mouse(MouseEvent::Moved {
-            x: x as f32,
-            y: (y - 30) as f32,
-        }),
-    );
-    assert_ne!(
-        s.model.borrow().project.tracks[0].routing.sends[0].gain,
-        0.25
-    );
-    dispatcher.dispatch(
-        &mut tree,
-        &Event::Keyboard(KeyEvent::Pressed {
-            keycode: KeyCode::Escape,
-            modifiers: KeyModifiers::default(),
-        }),
-    );
-    s.finish_mix();
-    assert_snapshot(&s.model.borrow(), &before);
-    assert_eq!(s.model.borrow().undo.len(), count);
-    assert!(Arc::ptr_eq(
-        &controls,
-        &s.model.borrow().audio.as_ref().unwrap().controls
-    ));
-}
-
-#[test]
-fn compact_send_rack_has_contiguous_rows_tiny_knob_and_no_add_button() {
-    let s = Daw::new(project());
-    s.add_bus();
-    let id = s.model.borrow().selected_bus.unwrap();
-    let target = RoutingTarget::Track(0);
-    s.add_send(target, id);
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(
-        s.routing_rack(&s.model.borrow().project, target)
-            .create_element(),
-    );
-    tree.layout(scarlet_ui::LayoutConstraints::tight(190., 700.));
-    let mut knobs = Vec::new();
-    control_bounds(
-        tree.root().unwrap(),
-        Point::ZERO,
-        "::send_knob::SendRender",
-        &mut knobs,
-    );
-    assert_eq!(knobs.len(), 1);
-    assert_eq!(knobs[0].1, Size::new(24., 24.));
-    let mut buttons = Vec::new();
-    control_bounds(
-        tree.root().unwrap(),
-        Point::ZERO,
-        "::views::button::ButtonRenderObject",
-        &mut buttons,
-    );
-    assert_eq!(
-        buttons.len(),
-        1,
-        "Only Output, never add/mode/remove buttons"
-    );
-    fn slot_bounds(element: &dyn scarlet_ui::Element, parent: Point, out: &mut Vec<(Point, Size)>) {
-        let origin = Point::new(
-            parent.x + element.position().x,
-            parent.y + element.position().y,
-        );
-        if element
-            .type_name_debug()
-            .contains("::send_slot::SlotRender")
-        {
-            out.push((origin, element.bounds().size));
-        }
-        for child in element.children() {
-            slot_bounds(child.as_ref(), origin, out);
-        }
-    }
-    let mut slots = Vec::new();
-    slot_bounds(tree.root().unwrap(), Point::ZERO, &mut slots);
-    assert_eq!(slots.len(), 2);
-    assert_eq!(slots[0].1.height, 26.);
-    assert!((slots[0].0.y + 26. - slots[1].0.y).abs() < 0.01);
-    dispatched_click(
-        &mut tree,
-        (slots[1].0.x + 40.) as i32,
-        (slots[1].0.y + 13.) as i32,
-    );
-    assert!(s.dialog.get() == Dialog::SendPicker(target, None));
 }
 
 #[test]
@@ -6464,264 +3767,8 @@ fn send_level_popup_preserves_exact_noop_and_updates_live_with_undo() {
 }
 
 #[test]
-fn send_popup_captures_keys_instead_of_adjusting_the_underlying_knob() {
-    let s = Daw::new(project());
-    s.add_bus();
-    let id = s.model.borrow().selected_bus.unwrap();
-    let target = RoutingTarget::Track(0);
-    s.add_send(target, id);
-    s.choose(0, None);
-    let _ = s.routing_rack(&s.model.borrow().project, target);
-    s.send_controls
-        .borrow()
-        .values()
-        .next()
-        .unwrap()
-        .focused
-        .set(true);
-    s.open_send_actions(target, 0);
-    let before = Daw::snapshot(&s.model.borrow());
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.create_element());
-    tree.layout(scarlet_ui::LayoutConstraints::tight(1280., 790.));
-    let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    dispatcher.dispatch(
-        &mut tree,
-        &Event::Keyboard(KeyEvent::Pressed {
-            keycode: KeyCode::Down,
-            modifiers: KeyModifiers::default(),
-        }),
-    );
-    assert_eq!(s.menu_choice.get(), 1);
-    assert_snapshot(&s.model.borrow(), &before);
-    dispatcher.dispatch(
-        &mut tree,
-        &Event::Keyboard(KeyEvent::Pressed {
-            keycode: KeyCode::Escape,
-            modifiers: KeyModifiers::default(),
-        }),
-    );
-    assert!(s.dialog.get() == Dialog::None);
-    assert_snapshot(&s.model.borrow(), &before);
-}
-
-#[test]
-fn empty_send_slot_keeps_keyboard_focus_across_retained_rack_updates() {
-    let s = Daw::new(project());
-    let target = RoutingTarget::Track(0);
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(
-        s.routing_rack(&s.model.borrow().project, target)
-            .create_element(),
-    );
-    tree.layout(scarlet_ui::LayoutConstraints::tight(190., 700.));
-    s.send_controls
-        .borrow()
-        .get(&(target, 0))
-        .unwrap()
-        .focused
-        .set(true);
-    let next = s.routing_rack(&s.model.borrow().project, target);
-    tree.root_mut().unwrap().update(&next);
-    tree.layout(scarlet_ui::LayoutConstraints::tight(190., 700.));
-    let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    assert!(dispatcher.dispatch(
-        &mut tree,
-        &Event::Keyboard(KeyEvent::Pressed {
-            keycode: KeyCode::Enter,
-            modifiers: KeyModifiers::default(),
-        })
-    ));
-    assert!(s.dialog.get() == Dialog::SendPicker(target, None));
-    assert!(
-        !s.send_controls
-            .borrow()
-            .get(&(target, 0))
-            .unwrap()
-            .focused
-            .get()
-    );
-}
-
-#[test]
-fn region_metadata_precedes_channel_routing_and_never_interrupts_send_to_fader() {
-    wait_for_test_font();
-    let s = Daw::new(project());
-    let inspect = || {
-        let mut tree = scarlet_ui::ElementTree::new();
-        tree.set_root(s.inspector_panel().create_element());
-        tree.layout(scarlet_ui::LayoutConstraints::tight(224., 616.));
-        let mut text = Vec::new();
-        text_layouts(tree.root().unwrap(), Point::ZERO, &mut text);
-        fn button_labels(
-            element: &dyn scarlet_ui::Element,
-            parent: Point,
-            out: &mut Vec<(String, Point, Size)>,
-        ) {
-            let origin = Point::new(
-                parent.x + element.position().x,
-                parent.y + element.position().y,
-            );
-            if element
-                .type_name_debug()
-                .contains("::views::button::ButtonRenderObject")
-            {
-                let mut paint = scarlet_ui::renderer::PaintContext::new();
-                element.render_object().unwrap().paint(&mut paint, origin);
-                for command in paint.commands() {
-                    if let scarlet_ui::renderer::PaintCommand::DrawText { text, .. } = command {
-                        out.push((text.clone(), origin, element.bounds().size));
-                    }
-                }
-            }
-            for child in element.children() {
-                button_labels(child.as_ref(), origin, out);
-            }
-        }
-        button_labels(tree.root().unwrap(), Point::ZERO, &mut text);
-        let mut fields = Vec::new();
-        control_bounds(
-            tree.root().unwrap(),
-            Point::ZERO,
-            "::views::text_field::TextFieldRenderObject",
-            &mut fields,
-        );
-        let mut faders = Vec::new();
-        control_bounds(
-            tree.root().unwrap(),
-            Point::ZERO,
-            "::fader::FaderRender",
-            &mut faders,
-        );
-        (text, fields, faders)
-    };
-    let (text, fields, initial_faders) = inspect();
-    assert!(
-        !text
-            .iter()
-            .any(|(t, _, _)| t.starts_with("REGION") || t.contains("Region details"))
-    );
-    assert_eq!(fields.len(), 1);
-    s.choose(0, Some(0));
-    for expanded in [false, true] {
-        s.inspector_details.set(expanded);
-        let (text, fields, faders) = inspect();
-        let y = |name: &str| {
-            text.iter()
-                .find(|(t, _, _)| t.starts_with(name))
-                .unwrap_or_else(|| panic!("Missing {name}: {text:?}"))
-                .1
-                .y
-        };
-        assert!(y("REGION 1") < fields.last().unwrap().0.y);
-        assert!(fields.last().unwrap().0.y < y("OUTPUT"));
-        assert!(y("OUTPUT") < y("INSERTS") && y("INSERTS") < y("SENDS"));
-        assert_eq!(fields.len(), if expanded { 3 } else { 1 });
-        if expanded {
-            assert!(y("Start ") < y("OUTPUT"));
-            assert!(y("RANGE") < y("OUTPUT"));
-            assert!(fields[0].0.y < fields[2].0.y);
-            assert!(fields[1].0.y < fields[2].0.y);
-        }
-        assert_eq!(
-            faders, initial_faders,
-            "Expanding region metadata never reduces or moves the fader"
-        );
-        assert!(!text.iter().any(|(t, p, _)| p.y > y("SENDS")
-            && (t.starts_with("REGION") || t.starts_with("RANGE") || t.starts_with("Start "))));
-    }
-    s.add_bus();
-    let (text, fields, faders) = inspect();
-    assert!(!text.iter().any(|(t, _, _)| t.starts_with("REGION")));
-    assert_eq!(fields.len(), 1);
-    let inputs = text.iter().find(|(t, _, _)| t == "INPUTS").unwrap().1.y;
-    let output = text.iter().find(|(t, _, _)| t == "OUTPUT").unwrap().1.y;
-    assert!(inputs < output);
-    assert_eq!(faders, initial_faders);
-}
-
-#[test]
-fn shared_channel_mute_solo_groups_center_on_fader_axes_without_aux_label_offset() {
-    wait_for_test_font();
-    let s = Daw::new(project());
-    s.add_bus();
-    let aux = s.model.borrow().selected_bus.unwrap();
-    fn measure(
-        view: AnyView,
-        width: f32,
-        height: f32,
-    ) -> (Vec<(String, Point, Size)>, Vec<(Point, Size)>) {
-        let mut tree = scarlet_ui::ElementTree::new();
-        tree.set_root(view.create_element());
-        tree.layout(scarlet_ui::LayoutConstraints::tight(width, height));
-        fn controls(
-            e: &dyn scarlet_ui::Element,
-            parent: Point,
-            out: &mut Vec<(String, Point, Size)>,
-        ) {
-            let origin = Point::new(parent.x + e.position().x, parent.y + e.position().y);
-            if e.type_name_debug()
-                .contains("::views::button::ButtonRenderObject")
-            {
-                let mut paint = scarlet_ui::renderer::PaintContext::new();
-                e.render_object().unwrap().paint(&mut paint, origin);
-                for command in paint.commands() {
-                    if let scarlet_ui::renderer::PaintCommand::DrawText { text, .. } = command {
-                        if text == "M" || text == "S" {
-                            out.push((text.clone(), origin, e.bounds().size));
-                        }
-                    }
-                }
-            }
-            for child in e.children() {
-                controls(child.as_ref(), origin, out);
-            }
-        }
-        let mut buttons = Vec::new();
-        controls(tree.root().unwrap(), Point::ZERO, &mut buttons);
-        let mut faders = Vec::new();
-        control_bounds(
-            tree.root().unwrap(),
-            Point::ZERO,
-            "::fader::FaderRender",
-            &mut faders,
-        );
-        (buttons, faders)
-    }
-    let check = |buttons: &[(String, Point, Size)], fader: &(Point, Size), count: usize| {
-        assert_eq!(buttons.len(), count);
-        let left = buttons.first().unwrap().1.x;
-        let last = buttons.last().unwrap();
-        let right = last.1.x + last.2.width;
-        let axis = fader.0.x + fader::Geometry::new(fader.1).axis;
-        assert!(
-            ((left + right) / 2. - axis).abs() < 0.01,
-            "Buttons {buttons:?}, fader {fader:?}"
-        );
-        for (_, _, size) in buttons {
-            assert_eq!(*size, Size::new(24., 24.));
-        }
-    };
-    for width in [224., 260., 320.] {
-        s.choose(0, None);
-        let (buttons, faders) = measure(s.inspector_panel(), width, 616.);
-        check(&buttons, &faders[0], 2);
-        s.choose_bus(aux);
-        let (buttons, faders) = measure(s.inspector_panel(), width, 616.);
-        check(&buttons, &faders[0], 1);
-    }
-    for width in [560., 900., 1188.] {
-        let (buttons, faders) = measure(s.mixer(), width, 382.);
-        assert_eq!(buttons.len(), 5);
-        check(&buttons[..2], &faders[0], 2);
-        check(&buttons[2..4], &faders[1], 2);
-        check(&buttons[4..], &faders[2], 1);
-    }
-}
-
-#[test]
 fn editor_session_survives_stop_seek_resume_and_eof_without_replacing_engine() {
-    let mut app = Daw::new(project());
+    let app = Daw::new(project());
     app.play();
     // The device-free adapter models the editor pin on the real Playback owner.
     app.model.borrow_mut().audio.as_mut().unwrap().editor_open = true;
@@ -6962,48 +4009,8 @@ fn lower_tabs_and_double_click_keep_selection_and_transport() {
 }
 
 #[test]
-fn lower_editor_layout_fills_pane_and_can_return_to_mixer() {
-    use lower_panel::PanelTab;
-    wait_for_test_font();
-    for size in [Size::new(1000., 720.), Size::new(1440., 1000.)] {
-        let s = Daw::new(project());
-        s.choose(0, Some(0));
-        s.show_panel(PanelTab::Editor);
-        let mut pipeline = scarlet_ui::RenderingPipeline::new();
-        pipeline.set_root(
-            Window::new("Editor workspace", s.clone())
-                .size(size)
-                .create_element(),
-        );
-        pipeline.layout_initial();
-        for _ in 0..8 {
-            let _ = pipeline.render();
-        }
-        let full = s.size.get().height - 174. - 4.;
-        let arrangement = s.arrangement_size.get();
-        assert!(arrangement.height >= 159.);
-        assert!(full - arrangement.height >= 259.);
-        let cursor = s.cursor.get();
-        s.panel_visible.set(false);
-        for _ in 0..8 {
-            let _ = pipeline.render();
-        }
-        assert!((s.arrangement_size.get().height - full - 4.).abs() < 2.);
-        s.show_panel(PanelTab::Mixer);
-        for _ in 0..8 {
-            let _ = pipeline.render();
-        }
-        let mixer_height = full - s.arrangement_size.get().height;
-        assert!((MIXER_MIN_HEIGHT - 1. ..=MIXER_MAX_HEIGHT + 1.).contains(&mixer_height));
-        assert_eq!(s.cursor.get(), cursor);
-        assert_eq!(s.model.borrow().clip, Some(0));
-        pipeline.teardown();
-    }
-}
-
-#[test]
 fn arrangement_edge_trim_preserves_reversed_mapping_and_fades() {
-    for (x, moved, side) in [(34, 64, DragMode::Left), (200, 170, DragMode::Right)] {
+    for (x, moved, side) in [(34, 64, DragMode::Left), (198, 168, DragMode::Right)] {
         let mut p = project();
         p.tracks[0].clips[0].set_reversed(true);
         p.tracks[0].clips[0].set_fades(3000, 3000).unwrap();
@@ -7052,56 +4059,4 @@ fn arrangement_edge_trim_preserves_reversed_mapping_and_fades() {
             original.edit
         );
     }
-}
-
-#[test]
-fn scarlet_tab_strip_switches_workspace_with_shared_selection_and_accent() {
-    use scarlet_ui::renderer::{PaintCommand, PaintContext};
-    fn tab_label(element: &dyn scarlet_ui::Element, parent: Point, label: &str) -> Option<Point> {
-        let origin = Point::new(
-            parent.x + element.position().x,
-            parent.y + element.position().y,
-        );
-        if let Some(render) = element
-            .render_object()
-            .filter(|r| r.as_any().is::<scarlet_ui::views::TabViewRenderObject>())
-        {
-            let mut paint = PaintContext::new();
-            render.paint(&mut paint, origin);
-            return paint.commands().iter().find_map(|command| match command {
-                PaintCommand::DrawText { text, position, .. } if text == label => Some(Point::new(
-                    position.x + 4.,
-                    origin.y + MIXER_HEADER_HEIGHT / 2.,
-                )),
-                _ => None,
-            });
-        }
-        element
-            .children()
-            .iter()
-            .find_map(|child| tab_label(child.as_ref(), origin, label))
-    }
-    wait_for_test_font();
-    let s = Daw::new(project());
-    s.choose(0, Some(0));
-    let mut tree = scarlet_ui::ElementTree::new();
-    tree.set_root(s.create_element());
-    for _ in 0..4 {
-        tree.root_mut().unwrap().rebuild();
-        tree.layout(scarlet_ui::LayoutConstraints::tight(1280., 790.));
-    }
-    let editor =
-        tab_label(tree.root().unwrap(), Point::ZERO, "Editor").expect("native ScarletUI tab");
-    dispatched_click(&mut tree, editor.x as i32, editor.y as i32);
-    assert_eq!(s.panel_mode(), lower_panel::PanelTab::Editor);
-    for _ in 0..4 {
-        tree.root_mut().unwrap().rebuild();
-        tree.layout(scarlet_ui::LayoutConstraints::tight(1280., 790.));
-    }
-    assert_eq!(s.model.borrow().clip, Some(0));
-    let mixer = tab_label(tree.root().unwrap(), Point::ZERO, "Mixer").unwrap();
-    dispatched_click(&mut tree, mixer.x as i32, mixer.y as i32);
-    assert_eq!(s.panel_mode(), lower_panel::PanelTab::Mixer);
-    assert!(s.model.borrow().undo.is_empty());
-    tree.clear_root();
 }

@@ -41,42 +41,6 @@ pub(super) struct RulerDrag {
     width: f32,
 }
 impl Daw {
-    pub(super) fn header_button(
-        &self,
-        text: &str,
-        help: &'static str,
-        action: impl Fn(Self) + 'static,
-    ) -> AnyView {
-        let s = self.clone();
-        let h = self.clone();
-        AnyView::new(
-            ui::compact_button(text)
-                .on_click(move || action(s.clone()))
-                .on_hover(move || h.status.set(help.into()))
-                .frame_height(CONTROL_HEIGHT),
-        )
-    }
-    pub(super) fn header_icon(
-        &self,
-        icon: Icon,
-        help: &'static str,
-        active: bool,
-        action: impl Fn(Self) + 'static,
-    ) -> AnyView {
-        let s = self.clone();
-        let h = self.clone();
-        AnyView::new(
-            Button::icon_only(icon)
-                .icon_size(IconSize::Small)
-                .padding(4.)
-                .background_color(if active { ACCENT } else { RAISED })
-                .icon_color(if active { BG } else { TEXT })
-                .border_color(LINE)
-                .on_click(move || action(s.clone()))
-                .on_hover(move || h.status.set(help.into()))
-                .frame(CONTROL_HEIGHT, CONTROL_HEIGHT),
-        )
-    }
     pub(super) fn follow_position(&self, position: f64) {
         if !self.follow_playhead.get()
             || self.follow_suspended.get()
@@ -200,105 +164,6 @@ impl Daw {
             _ => {}
         }
     }
-    pub(super) fn track_context_event(
-        &self,
-        root: &dyn scarlet_ui::Element,
-        e: &Event,
-        control: bool,
-    ) -> bool {
-        if self.inspector.get()
-            && self.model.borrow().selected_bus.is_some()
-            && matches!(
-                e,
-                Event::Mouse(MouseEvent::ButtonPressed { .. } | MouseEvent::ButtonReleased { .. })
-                    | Event::Keyboard(KeyEvent::Pressed { .. })
-            )
-        {
-            inspector::update_aux_menu_anchor(root, Point::ZERO);
-        }
-        if self.ruler_drag.borrow().is_some() {
-            match e {
-                Event::Keyboard(KeyEvent::Pressed {
-                    keycode: KeyCode::Escape,
-                    ..
-                }) => {
-                    self.cancel_ruler_drag();
-                    return true;
-                }
-                Event::Keyboard(_) | Event::Mouse(MouseEvent::Wheel { .. }) => return true,
-                _ => {}
-            }
-        }
-        if let Some(menu) = self.track_menu.get() {
-            match e {
-                Event::Keyboard(KeyEvent::Pressed { keycode, .. }) => {
-                    let items = menu.items();
-                    let count = items.len();
-                    match keycode {
-                        KeyCode::Escape => self.track_menu.set(None),
-                        KeyCode::Down => self.menu_choice.set((self.menu_choice.get() + 1) % count),
-                        KeyCode::Up => self
-                            .menu_choice
-                            .set((self.menu_choice.get() + count - 1) % count),
-                        KeyCode::Enter => {
-                            self.track_menu_action(items[self.menu_choice.get() % count].1)
-                        }
-                        _ => {}
-                    }
-                    return true;
-                }
-                Event::Keyboard(_) => return true,
-                Event::Mouse(MouseEvent::ButtonCancelled { .. }) => {
-                    self.track_menu.set(None);
-                    return true;
-                }
-                Event::Mouse(MouseEvent::Wheel { .. }) => return true,
-                Event::Mouse(MouseEvent::ButtonPressed { x, y, .. }) => {
-                    if !Rect::from_xywh(menu.anchor.x, menu.anchor.y, MENU_WIDTH, menu.height())
-                        .contains(Point::new(*x as f32, *y as f32))
-                    {
-                        self.track_menu.set(None);
-                        return true;
-                    }
-                }
-                _ => {}
-            }
-            return false;
-        }
-        if let Event::Mouse(MouseEvent::ButtonPressed { button, x, y, .. }) = e {
-            if *button == MouseButton::Right || (*button == MouseButton::Left && control) {
-                let point = Point::new(*x as f32, *y as f32);
-                if let Some(target) = ui::track_at(root, Point::ZERO, point) {
-                    self.open_track_menu(target, point);
-                    return true;
-                }
-            }
-        }
-        false
-    }
-    pub(super) fn track_menu_view(&self, menu: TrackMenu) -> AnyView {
-        let mut rows: Vec<Box<dyn View>> = vec![];
-        for (index, &(text, action)) in menu.items().iter().enumerate() {
-            let s = self.clone();
-            rows.push(Box::new(
-                ui::button(text)
-                    .background_color(if self.menu_choice.get() == index {
-                        RAISED
-                    } else {
-                        PANEL
-                    })
-                    .on_click(move || s.track_menu_action(action))
-                    .frame(MENU_WIDTH - 12., 32.),
-            ));
-        }
-        AnyView::new(
-            Surface::overlay(VStack::new(Children(rows)).spacing(0.).padding(6.))
-                .fill(PANEL)
-                .border_color(LINE)
-                .frame_width(MENU_WIDTH)
-                .padding_insets(EdgeInsets::new(menu.anchor.x, menu.anchor.y, 0., 0.)),
-        )
-    }
     fn ruler_position(&self, x: f32, drag: RulerDrag) -> f64 {
         let m = self.model.borrow();
         let end = if m.project.duration() == 0 && self.metronome.get() {
@@ -325,53 +190,40 @@ impl Daw {
         self.cursor.set(crate::timeline::seconds_input(position));
         self.animate_playhead(position);
     }
-    pub(super) fn ruler_event(&self, e: &Event, start: f64, span: f64, width: f32) -> bool {
-        match e {
-            Event::Mouse(MouseEvent::ButtonPressed {
-                button: MouseButton::Left,
-                x,
-                ..
-            }) => {
-                if self.busy() {
-                    return false;
-                }
-                let resume = self.model.borrow().audio.is_some();
-                let drag = RulerDrag {
-                    before: self.playhead.get(),
-                    resume,
-                    start,
-                    span,
-                    width,
-                };
-                *self.ruler_drag.borrow_mut() = Some(drag);
-                self.ruler_preview(self.ruler_position(*x, drag));
-                true
-            }
-            Event::Mouse(MouseEvent::Moved { x, .. }) => {
-                let Some(drag) = *self.ruler_drag.borrow() else {
-                    return false;
-                };
-                self.ruler_preview(self.ruler_position(*x, drag));
-                true
-            }
-            Event::Mouse(MouseEvent::ButtonReleased {
-                button: MouseButton::Left,
-                x,
-                ..
-            }) => {
-                let Some(drag) = self.ruler_drag.borrow_mut().take() else {
-                    return false;
-                };
-                let was_playing = self.model.borrow().audio.is_some();
-                self.seek(self.ruler_position(*x, drag));
-                if drag.resume && !was_playing {
-                    self.play();
-                }
-                true
-            }
-            Event::Mouse(MouseEvent::ButtonCancelled { .. }) => self.cancel_ruler_drag(),
-            _ => false,
+    /// A press on a ruler of `width` showing `span` seconds from `start`.
+    pub(super) fn ruler_press(&self, x: f32, start: f64, span: f64, width: f32) -> bool {
+        if self.busy() {
+            return false;
         }
+        let resume = self.model.borrow().audio.is_some();
+        let drag = RulerDrag {
+            before: self.playhead.get(),
+            resume,
+            start,
+            span,
+            width,
+        };
+        *self.ruler_drag.borrow_mut() = Some(drag);
+        self.ruler_preview(self.ruler_position(x, drag));
+        true
+    }
+    pub(super) fn ruler_move(&self, x: f32) -> bool {
+        let Some(drag) = *self.ruler_drag.borrow() else {
+            return false;
+        };
+        self.ruler_preview(self.ruler_position(x, drag));
+        true
+    }
+    pub(super) fn ruler_release(&self, x: f32) -> bool {
+        let Some(drag) = self.ruler_drag.borrow_mut().take() else {
+            return false;
+        };
+        let was_playing = self.model.borrow().audio.is_some();
+        self.seek(self.ruler_position(x, drag));
+        if drag.resume && !was_playing {
+            self.play();
+        }
+        true
     }
     pub(super) fn cancel_ruler_drag(&self) -> bool {
         let Some(drag) = self.ruler_drag.borrow_mut().take() else {

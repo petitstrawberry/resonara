@@ -5,7 +5,7 @@ use scarlet_ui::{
     renderer::PaintContext,
     state::{InvalidationKind, SubscriptionId},
 };
-use std::{any::Any, cell::RefCell, sync::Arc, time::Duration};
+use std::{any::Any, sync::Arc, time::Duration};
 pub(crate) const PLAYHEAD_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
 pub(crate) const METER_INTERVAL: Duration = PLAYHEAD_INTERVAL;
 #[derive(Clone)]
@@ -87,91 +87,9 @@ impl ElementRenderObject for CursorRender {
                     1.5f32.min(self.0.size.width - x),
                     self.0.size.height,
                 ),
-                crate::ui::TEXT,
+                ColorPalette::current().primary(),
             );
         }
-        true
-    }
-}
-#[derive(Clone)]
-pub(crate) struct Readout {
-    pub text: PaintState<String>,
-    pub font: f32,
-    pub color: Color,
-    pub size: Size,
-}
-impl Readout {
-    pub fn new(text: State<String>, font: f32, color: Color, size: Size) -> Self {
-        Self {
-            text: PaintState(text),
-            font,
-            color,
-            size,
-        }
-    }
-}
-impl View for Readout {
-    fn create_element(&self) -> Box<dyn Element> {
-        Box::new(RenderElement::with_view_children_and_updater(
-            self.clone(),
-            |s| ReadoutRender {
-                view: s.clone(),
-                ink: RefCell::new((String::new(), Point::ZERO)),
-            },
-            |r, s| {
-                r.view = s.clone();
-                UpdateResult::Updated
-            },
-            |_| vec![],
-        ))
-    }
-    fn listenables(&self) -> Vec<&dyn Listenable> {
-        vec![&self.text]
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-struct ReadoutRender {
-    view: Readout,
-    ink: RefCell<(String, Point)>,
-}
-impl ElementRenderObject for ReadoutRender {
-    fn layout(&mut self, c: LayoutConstraints) -> Size {
-        self.view.size = self.view.size.constrain(
-            Size::new(c.min_width, c.min_height),
-            Size::new(c.max_width, c.max_height),
-        );
-        self.view.size
-    }
-    fn size(&self) -> Size {
-        self.view.size
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-    fn render(&mut self) {}
-    fn paint(&self, ctx: &mut PaintContext<'_>, origin: Point) -> bool {
-        let text = self.view.text.0.get();
-        let mut ink = self.ink.borrow_mut();
-        if ink.0 != text {
-            *ink = (
-                text.clone(),
-                crate::fader::ink_center(&text, self.view.font),
-            );
-        }
-        ctx.draw_text(
-            Point::new(
-                origin.x + self.view.size.width / 2. - ink.1.x,
-                origin.y + self.view.size.height / 2. - ink.1.y,
-            ),
-            &text,
-            self.view.color,
-            self.view.font,
-        );
         true
     }
 }

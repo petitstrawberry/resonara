@@ -207,8 +207,7 @@ impl Daw {
         let target = match self.region_editor.normalize.get().trim().parse::<f32>() {
             Ok(value) if value.is_finite() && (-60.0..=0.0).contains(&value) => value,
             _ => {
-                self.status
-                    .set("Normalization target must be between -60 and 0 dBFS".into());
+                self.fail("Normalization target must be between -60 and 0 dBFS");
                 return;
             }
         };
@@ -380,7 +379,7 @@ impl Daw {
                 }
             }
             Err(error) => {
-                self.status.set(format!(
+                self.fail(format!(
                     "Could not {}: {error}",
                     job.operation.label().to_lowercase()
                 ));

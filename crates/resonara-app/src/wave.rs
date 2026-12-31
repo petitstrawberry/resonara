@@ -1,5 +1,4 @@
 //! Retained SGFX waveforms. Source peaks are cached once, never rescanned by meters.
-use crate::ui;
 use resonara_core::Track;
 use scarlet_ui::prelude::*;
 use std::{
@@ -9,6 +8,55 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+
+/// The colors of the timeline, resolved from the palette of the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaveColors {
+    pub background: Color,
+    pub selected: Color,
+    pub grid: Color,
+    pub handle: Color,
+    pub muted: Color,
+    pub playhead: Color,
+    pub tracks: [Color; 6],
+}
+
+pub(crate) fn mix(a: Color, b: Color, amount: f32) -> Color {
+    Color::rgba(
+        a.r + (b.r - a.r) * amount,
+        a.g + (b.g - a.g) * amount,
+        a.b + (b.b - a.b) * amount,
+        1.,
+    )
+}
+
+impl WaveColors {
+    pub fn new(palette: &ColorPalette) -> Self {
+        let background = palette.background();
+        Self {
+            background,
+            selected: mix(background, palette.text_primary(), 0.05),
+            grid: palette.divider(),
+            handle: palette.text_primary(),
+            muted: palette.text_secondary(),
+            playhead: palette.primary(),
+            tracks: std::array::from_fn(|i| crate::theme::track_color(i).resolve(palette)),
+        }
+    }
+    fn track(&self, index: usize, muted: bool) -> Color {
+        if muted {
+            self.muted
+        } else {
+            self.tracks[index % self.tracks.len()]
+        }
+    }
+}
+
+impl Default for WaveColors {
+    fn default() -> Self {
+        Self::new(&ColorPalette::light())
+    }
+}
 
 const BIN_FRAMES: usize = 128;
 
@@ -324,12 +372,13 @@ pub fn base(
     peaks: &mut Peaks,
     handle: SgfxMeshHandle,
     revision: u64,
+    colors: &WaveColors,
 ) -> Arc<SgfxMesh> {
     SgfxMesh::with_handle(
         handle,
         revision,
         vertices(
-            track, index, selected, width, height, offset, span, grid_step, rate, peaks,
+            track, index, selected, width, height, offset, span, grid_step, rate, peaks, colors,
         ),
     )
 }
@@ -344,6 +393,7 @@ pub(crate) fn vertices(
     grid_step: f64,
     rate: u32,
     peaks: &mut Peaks,
+    colors: &WaveColors,
 ) -> Vec<SgfxCanvasVertex> {
     let mut v = Vec::new();
     let h = height;
@@ -353,11 +403,10 @@ pub(crate) fn vertices(
     for i in first..=first + 12 {
         let x = ((i as f64 * step - offset) / span) as f32 * width;
         if x >= 0. && x <= width {
-            rect(x, 0., 1., h, ui::LINE);
+            rect(x, 0., 1., h, colors.grid);
         }
     }
-    rect(0., h - 1., width, 1., ui::LINE);
-    let col = ui::color(index);
+    rect(0., h - 1., width, 1., colors.grid);
     let mute = track.mute;
     for (ci, c) in track.clips.iter().enumerate() {
         let Some(projection) = project_clip(c, width, offset, span, rate) else {
@@ -366,8 +415,8 @@ pub(crate) fn vertices(
         let a = projection.left;
         let b = projection.right;
         let active = selected == Some(ci);
-        let tint = if mute { ui::MUTED } else { col };
-        let bg = Color::rgb(tint.r * 0.29, tint.g * 0.29, tint.b * 0.29);
+        let tint = colors.track(index, mute);
+        let bg = mix(colors.background, tint, 0.16);
         let clip_bottom = h - 7.;
         rect(a, 7., b - a, clip_bottom - 7., bg);
         rect(
@@ -378,7 +427,7 @@ pub(crate) fn vertices(
             if active {
                 tint
             } else {
-                Color::rgb(tint.r * 0.60, tint.g * 0.60, tint.b * 0.60)
+                mix(colors.background, tint, 0.55)
             },
         );
         if active {
@@ -394,13 +443,7 @@ pub(crate) fn vertices(
         let layout = lanes(c.source_channels, h);
         if layout.len() == 2 {
             let separator = (layout[0].bottom + layout[1].top) / 2.;
-            rect(
-                a,
-                separator,
-                b - a,
-                1.,
-                Color::rgb(tint.r * 0.40, tint.g * 0.40, tint.b * 0.40),
-            );
+            rect(a, separator, b - a, 1., mix(colors.background, tint, 0.3));
         }
         for lane in &layout {
             rect(
@@ -408,7 +451,7 @@ pub(crate) fn vertices(
                 lane.center,
                 b - a,
                 0.7,
-                Color::rgb(tint.r * 0.42, tint.g * 0.42, tint.b * 0.42),
+                mix(colors.background, tint, 0.32),
             );
         }
         let count = ((b - a) / 2.).ceil().max(1.) as usize;
@@ -422,16 +465,16 @@ pub(crate) fn vertices(
                 let bottom =
                     lane.center - envelope.min[lane.channel].clamp(-1., 1.) * lane.amplitude;
                 // A true one-sample/zero envelope is a thin line at its actual amplitude.
-                rect(px, top, (next - px).min(1.3), (bottom - top).max(0.7), tint);
+                rect(px, top, next - px, (bottom - top).max(0.7), tint);
             }
         }
         if active && b - a >= 12. {
             let middle = (layout[0].top + layout.last().unwrap().bottom) / 2.;
             if projection.left_edge_visible {
-                rect(a + 3., middle - 8., 2., 16., ui::TEXT);
+                rect(a + 3., middle - 8., 2., 16., colors.handle);
             }
             if projection.right_edge_visible {
-                rect(b - 5., middle - 8., 2., 16., ui::TEXT);
+                rect(b - 5., middle - 8., 2., 16., colors.handle);
             }
         }
     }
@@ -447,18 +490,19 @@ pub fn frame(
     selected: bool,
     revision: u64,
     playhead_handle: SgfxMeshHandle,
+    colors: &WaveColors,
 ) -> Arc<SgfxCanvasFrame> {
     let mut v = Vec::new();
     let x = ((playhead - offset) / span) as f32 * width;
     if x >= 0. && x <= width {
-        rectangle(&mut v, x, 0., 1.5, height, ui::TEXT, width, height);
+        rectangle(&mut v, x, 0., 1.5, height, colors.playhead, width, height);
     }
     let mut frame = SgfxCanvasFrame::new(
         revision,
         if selected {
-            Color::rgb(0.105, 0.135, 0.156)
+            colors.selected
         } else {
-            ui::BG
+            colors.background
         },
     )
     .reference_aspect(width / height)

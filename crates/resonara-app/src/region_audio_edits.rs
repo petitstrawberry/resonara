@@ -19,11 +19,11 @@ impl Daw {
             return;
         };
         if range.is_empty() {
-            self.status.set("Select audio to copy".into());
+            self.fail("Select audio to copy");
             return;
         }
         if let Err(error) = clip.trim_relative(range.start, range.end) {
-            self.status.set(error.to_string());
+            self.fail(error.to_string());
             return;
         }
         *self.region_editor.clipboard.borrow_mut() = Some(AudioClipboard { audio: clip, rate });
@@ -49,7 +49,7 @@ impl Daw {
         };
         let range = self.region_editor.selection.get().range();
         if range.is_empty() {
-            self.status.set("Select audio to delete".into());
+            self.fail("Select audio to delete");
             return;
         }
         self.edit(label, |m| {
@@ -93,7 +93,7 @@ impl Daw {
             return;
         }
         let Some(clipboard) = self.region_editor.clipboard.borrow().clone() else {
-            self.status.set("Copy audio before pasting".into());
+            self.fail("Copy audio before pasting");
             return;
         };
         let m = self.model.borrow();

@@ -63,7 +63,7 @@ impl Daw {
                             created_session = true;
                         }
                         Err(error) => {
-                            self.status.set(format!("Plug-in GUI unavailable: {error}"));
+                            self.fail(format!("Plug-in GUI unavailable: {error}"));
                             return false;
                         }
                     }
@@ -80,7 +80,7 @@ impl Daw {
             match result {
                 Ok(opened) => opened,
                 Err(error) => {
-                    self.status.set(format!("Plug-in GUI unavailable: {error}"));
+                    self.fail(format!("Plug-in GUI unavailable: {error}"));
                     false
                 }
             }

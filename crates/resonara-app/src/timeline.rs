@@ -204,20 +204,6 @@ pub(crate) fn ruler_grid(
     RulerGrid { label_step, ticks }
 }
 impl Format {
-    pub fn next(self) -> Self {
-        match self {
-            Self::Bars => Self::Seconds,
-            Self::Seconds => Self::Samples,
-            Self::Samples => Self::Bars,
-        }
-    }
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Bars => "Bars / beats",
-            Self::Seconds => "Time",
-            Self::Samples => "Samples",
-        }
-    }
     pub fn caption(self) -> &'static str {
         match self {
             Self::Bars => "BAR · BEAT · TICK",
@@ -236,7 +222,7 @@ impl Format {
                     ticks % meter.ticks_per_beat()
                 )
             }
-            Self::Seconds => crate::ui::time(seconds),
+            Self::Seconds => crate::theme::time(seconds),
             Self::Samples => format!("{}", (seconds.max(0.) * rate as f64).round() as u64),
         }
     }

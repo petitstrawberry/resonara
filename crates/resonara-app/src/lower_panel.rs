@@ -37,57 +37,6 @@ impl Daw {
         self.show_panel(PanelTab::Editor);
     }
 
-    pub(super) fn lower_panel_header(&self) -> AnyView {
-        // Use ScarletUI's tab hit testing, hover/press behavior and bound
-        // selection state. The zero-height content lets channel actions share
-        // this strip; the material workspace is composed just below it.
-        let tabs = TabView::with_selected_index(
-            vec![
-                TabItem::new("Mixer", || Spacer::new()),
-                TabItem::new("Editor", || Spacer::new()),
-            ],
-            self.panel_tab.clone(),
-        )
-        .tab_bar_placement(TabBarPlacement::Top)
-        .tab_bar_height(MIXER_HEADER_HEIGHT)
-        .tab_padding(16.)
-        .font_size(11.)
-        .style(TabStyle {
-            background_color: PANEL,
-            selected_color: PANEL,
-            hover_color: RAISED,
-            border_color: LINE,
-            text_color: MUTED,
-            selected_text_color: TEXT,
-            indicator_color: ACCENT,
-            indicator_height: 2.,
-        })
-        .frame(138., MIXER_HEADER_HEIGHT);
-        let detail = match self.panel_mode() {
-            PanelTab::Mixer => {
-                let m = self.model.borrow();
-                AnyView::new(row! {
-                    caption(format!("{} audio · {} aux", m.project.tracks.len(), m.project.buses.len())),
-                    self.header_button("+ Aux", "Create an aux channel and its input bus", |s|s.add_bus())
-                }.spacing(10.))
-            }
-            PanelTab::Editor => AnyView::new(caption("AUDIO")),
-        };
-        AnyView::new(
-            row! {
-                tabs,
-                Rectangle::new().fill(LINE).frame(1., 16.),
-                detail,
-                Spacer::new(),
-                self.header_icon(Icon::X, "Close lower pane", false, |s|s.panel_visible.set(false))
-            }
-            .spacing(6.)
-            .padding_insets(EdgeInsets::new(8., 0., 8., 0.))
-            .frame_height(MIXER_HEADER_HEIGHT)
-            .background(PANEL),
-        )
-    }
-
     pub(super) fn lower_panel(&self) -> AnyView {
         if self.panel_mode() == PanelTab::Editor {
             self.refresh_region_editor();
@@ -102,8 +51,7 @@ impl Daw {
                     self.region_editor_view().frame(f32::INFINITY, f32::INFINITY)
                 }
                 .spacing(0.)
-                .frame(f32::INFINITY, f32::INFINITY)
-                .background(BG),
+                .frame(f32::INFINITY, f32::INFINITY),
             ),
         }
     }
