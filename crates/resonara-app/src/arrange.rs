@@ -448,14 +448,8 @@ impl Daw {
         let hover = self.clone();
         let zoom = self.clone();
         let menu = self.clone();
-        layers.push(Box::new(PointerWatch::hover(
+        layers.push(Box::new(PointerWatch::layer(
             Size::new(width, self.row.get()),
-            move |at, modifiers| {
-                hover.hover_lane(
-                    at.map(|at| (index, at.x)).filter(|_| !automating),
-                    modifiers,
-                )
-            },
             move |at, up, modifiers| zoom.wheel_zoom(at.x, up, modifiers),
             move |at| menu.menu_press(index, at.x),
         )));
@@ -465,6 +459,12 @@ impl Daw {
                 .alignment(Alignment::TopLeading)
                 .frame(width, self.row.get())
                 .clip()
+                .on_pointer_hover(move |phase| match phase {
+                    HoverPhase::Active(at) if !automating => {
+                        hover.hover_lane(Some((index, at.position.x)), at.modifiers)
+                    }
+                    _ => hover.hover_lane(None, Default::default()),
+                })
                 .on_drag_gesture(
                     DragGesture::new().minimum_distance(0.),
                     move |drag| match drag.phase {
@@ -609,7 +609,7 @@ impl Daw {
         let resize = self.clone();
         AnyView::new(
             PointerWatch::wheel(layout, move |dx| wheel.scroll_wheel(dx))
-                .place(Area::Timeline, self.pointer.clone())
+                .on_pointer_hover(keep_place(Area::Timeline, self.pointer.clone()))
                 .frame(f32::INFINITY, f32::INFINITY)
                 .border_rounded(edge, 2., theme::PANEL_RADIUS)
                 .drop_destination(move |files: DroppedFiles, _| {

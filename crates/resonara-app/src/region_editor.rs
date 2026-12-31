@@ -1289,11 +1289,9 @@ impl Daw {
             .focusable(e.focused.clone())
             .on_key(move |event| key.editor_key(event))
             .accessibility_label("Waveform");
-        let waveform = PointerWatch::over(
-            AnyView::new(waveform.frame(size.width, size.height)),
-            Area::Waveform,
-            self.pointer.clone(),
-        );
+        let waveform = waveform
+            .frame(size.width, size.height)
+            .on_pointer_hover(keep_place(Area::Waveform, self.pointer.clone()));
         let readout = if e.sample_units.get() {
             if range.is_empty() {
                 format!("{} smp", selection.head)
