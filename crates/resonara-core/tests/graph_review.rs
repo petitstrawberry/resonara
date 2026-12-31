@@ -43,6 +43,7 @@ fn project() -> Project {
                 solo: false,
                 routing: resonara_core::ChannelRouting::default(),
                 instrument: None,
+                automation: vec![],
             })
             .collect(),
         master: 0.75,

@@ -23,6 +23,7 @@ fn project(clip: Clip) -> Project {
             solo: false,
             routing: Default::default(),
             instrument: None,
+            automation: vec![],
         }],
         ..Project::default()
     }

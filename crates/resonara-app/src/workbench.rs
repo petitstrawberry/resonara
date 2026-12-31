@@ -89,6 +89,7 @@ impl Daw {
                     solo: false,
                     routing: Default::default(),
                     instrument: None,
+                    automation: vec![],
                 },
             );
             m.selected = at;

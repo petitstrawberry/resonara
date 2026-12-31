@@ -51,6 +51,7 @@ fn constant(value: f32, start: u64, frames: usize) -> Track {
         solo: false,
         routing: resonara_core::ChannelRouting::default(),
         instrument: None,
+        automation: vec![],
     }
 }
 fn project() -> Project {
@@ -333,6 +334,7 @@ fn compiled_default_matches_independent_flat_mixer_at_multiple_rates() {
             solo: false,
             routing: resonara_core::ChannelRouting::default(),
             instrument: None,
+            automation: vec![],
         });
     }
     for solo_enabled in [false, true] {

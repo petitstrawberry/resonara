@@ -19,6 +19,7 @@ fn project(samples: Vec<[f32; 2]>) -> Project {
             solo: false,
             routing: ChannelRouting::default(),
             instrument: None,
+            automation: vec![],
         }],
         ..Project::default()
     }

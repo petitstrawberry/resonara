@@ -15,7 +15,10 @@ pub mod plugins;
 pub use notes::{Instrument, LiveKeys, Note, NoteRegion};
 pub use plugins::{ClapInsert, ClapParameter};
 pub use resonara_clap::{PluginOwner, WindowChoice};
+pub mod automation;
 pub mod export;
+pub mod fader;
+pub use automation::{AutomationLane, AutomationPoint, AutomationTarget};
 pub use export::{ExportFormat, SampleDepth};
 pub mod cycle;
 pub use cycle::{Cycle, CycleControl};
@@ -60,6 +63,9 @@ pub struct Track {
     /// Notes and the plug-in that plays them. Such a track has no audio clips.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instrument: Option<Instrument>,
+    /// Volume and pan along the arrangement, one lane each at most.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automation: Vec<AutomationLane>,
 }
 impl Default for Track {
     fn default() -> Self {
@@ -72,6 +78,7 @@ impl Default for Track {
             solo: false,
             routing: ChannelRouting::default(),
             instrument: None,
+            automation: vec![],
         }
     }
 }
@@ -159,6 +166,7 @@ impl Project {
             {
                 return Err("Invalid mixer value".into());
             }
+            t.validate_automation()?;
             if let Some(instrument) = &t.instrument {
                 instrument.validate()?;
                 if !t.clips.is_empty() {
@@ -583,6 +591,7 @@ pub(crate) struct RegionSources {
     clip_gains: Vec<Vec<f32>>,
     /// Per track; empty for audio tracks.
     notes: Vec<notes::NoteSchedule>,
+    moves: Vec<automation::Moves>,
     duration: u64,
 }
 impl RegionSources {
@@ -601,6 +610,9 @@ impl RegionSources {
         }
         for instrument in project.tracks.iter().filter_map(|t| t.instrument.as_ref()) {
             instrument.validate()?;
+        }
+        for track in &project.tracks {
+            track.validate_automation()?;
         }
         Ok(Self {
             clips: project
@@ -650,6 +662,11 @@ impl RegionSources {
                         })
                         .unwrap_or_default()
                 })
+                .collect(),
+            moves: project
+                .tracks
+                .iter()
+                .map(automation::Moves::prepare)
                 .collect(),
             duration: project.duration(),
         })
@@ -917,6 +934,7 @@ impl Engine {
             rest = later;
             let mut active = 0;
             let from = self.position;
+            let wrapped = cycle.filter(|_| self.heard > from);
             let playing = self.controls.playing.load(Ordering::Acquire);
             if !self.faulted && playing {
                 for (position, heard) in self.positions[..frames]
@@ -1000,6 +1018,13 @@ impl Engine {
                         keys: &self.controls.keys,
                         from,
                         step: self.step,
+                        playing: !monitoring,
+                    },
+                    automation::MoveInput {
+                        tracks: &self.sources.moves,
+                        from,
+                        step: self.step,
+                        wrapped,
                         playing: !monitoring,
                     },
                     |track, block| {

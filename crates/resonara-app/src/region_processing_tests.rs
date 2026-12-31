@@ -37,6 +37,7 @@ fn fixture() -> Daw {
                 solo: false,
                 routing: Default::default(),
                 instrument: None,
+                automation: vec![],
             })
             .collect(),
         ..Project::default()

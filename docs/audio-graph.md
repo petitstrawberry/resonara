@@ -173,6 +173,12 @@ separate latched audio-fault behavior below still stops playback.
   timeline for experiments, but automatic tail handling is not implemented
 - `Project::master_routing` holds the inserts of the stereo output. They follow
   the sum of all channels and precede the master fader and the metronome
+- A track can have one `AutomationLane` each for volume and pan. An enabled lane
+  with points replaces the control of the mixer. Points are project frames;
+  between them the value moves evenly on the scale of the fader, or of the pan.
+  The fader evaluates it every 32 frames and ramps in between, at the time of the
+  sound that arrives there, so latency before the fader does not shift it. A lane
+  edit exchanges the region sources and keeps the graph
 - An insert can listen to a track or a bus (`Insert::sidechain`). The tap follows
   the inserts of the source and precedes its fader; a muted track is silent there
   as well. Side chains count as routes in the check for feedback, and as inputs

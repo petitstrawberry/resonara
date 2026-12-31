@@ -65,6 +65,7 @@ fn project(sample: [f32; 2], frames: usize) -> Project {
             solo: false,
             routing: Default::default(),
             instrument: None,
+            automation: vec![],
         }],
         ..Project::default()
     }

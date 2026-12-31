@@ -180,6 +180,15 @@ pub(crate) struct BlockMixer {
     pub audible: bool,
     pub peak: [f32; 2],
 }
+impl BlockMixer {
+    fn measure(&mut self, block: &[[f32; 2]]) {
+        for sample in block {
+            for (peak, value) in self.peak.iter_mut().zip(sample) {
+                *peak = peak.max(value.abs().min(f32::MAX));
+            }
+        }
+    }
+}
 struct Input {
     slot: usize,
     gain: f32,
@@ -245,7 +254,7 @@ impl LatencyPlan {
                     sum.checked_add(wait)
                 })
                 .ok_or("Latency compensation size overflow")?;
-            lengths.push((waits, own));
+            lengths.push((waits, own, latest));
             arrivals.push(latest + own);
         }
         result.bytes = frames
@@ -256,7 +265,8 @@ impl LatencyPlan {
         result.latency = arrivals.last().copied().unwrap_or(0);
         result.operations = lengths
             .into_iter()
-            .map(|(waits, own)| OperationDelays {
+            .map(|(waits, own, arrival)| OperationDelays {
+                arrival,
                 inputs: waits.into_iter().map(DelayLine::new).collect(),
                 dry: DelayLine::new(own),
             })
@@ -266,6 +276,8 @@ impl LatencyPlan {
 }
 #[derive(Default)]
 struct OperationDelays {
+    /// How late the operation gets its input.
+    arrival: usize,
     /// In the order of the operation's inputs.
     inputs: Vec<DelayLine>,
     /// The way past a bypassed insert, as late as the insert itself.
@@ -959,6 +971,7 @@ impl CompiledGraph {
         send_gains: &[f32],
         insert_bypasses: &[bool],
         notes: NoteInput,
+        moves: crate::automation::MoveInput,
         mut source: impl FnMut(usize, &mut [[f32; 2]]),
     ) -> bool {
         debug_assert!(frames > 0 && frames <= self.info.quantum);
@@ -1063,7 +1076,13 @@ impl CompiledGraph {
                     }
                 }
                 RuntimeProcessor::Plain(Processor::TrackFader { track }) => {
-                    apply_fader(block, &mut mixers[*track]);
+                    let mix = &mut mixers[*track];
+                    if mix.audible && moves.tracks.get(*track).is_some_and(|m| !m.is_empty()) {
+                        moves.apply(*track, delays.arrival, mix.gain, mix.pan, block);
+                        mix.measure(block);
+                    } else {
+                        apply_fader(block, mix);
+                    }
                 }
                 RuntimeProcessor::Plain(Processor::BusFader { bus }) => {
                     apply_fader(block, &mut buses[*bus]);
@@ -1123,15 +1142,12 @@ impl CompiledGraph {
 
 fn apply_fader(block: &mut [[f32; 2]], mix: &mut BlockMixer) {
     if mix.audible {
-        let left = mix.gain * (1.0 - mix.pan.max(0.0));
-        let right = mix.gain * (1.0 + mix.pan.min(0.0));
-        for sample in block {
+        let [left, right] = crate::automation::sides(mix.gain, mix.pan);
+        for sample in &mut *block {
             sample[0] *= left;
             sample[1] *= right;
-            for (channel, value) in sample.iter().enumerate() {
-                mix.peak[channel] = mix.peak[channel].max(value.abs().min(f32::MAX));
-            }
         }
+        mix.measure(block);
     } else {
         block.fill([0.0; 2]);
     }

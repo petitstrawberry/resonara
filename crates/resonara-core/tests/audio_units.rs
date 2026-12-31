@@ -222,6 +222,31 @@ fn a_new_graph_carries_on_in_time() {
     drop(renderer);
 }
 
+#[test]
+fn automation_meets_the_sound_behind_a_late_plugin() {
+    let mut track = impulse("Tone", 0., vec![unit(LIMITER)]);
+    let samples = (0..4800).map(|i| [(i as f32 * 0.8).sin() * 0.1; 2]);
+    track.clips[0].samples = Arc::new(samples.collect());
+    let steady = export(&project(vec![track.clone()]), "steady");
+    assert!(latency(&project(vec![track.clone()])) > 32);
+    let step = |at, value| AutomationPoint { at, value };
+    track.automation = vec![AutomationLane {
+        points: vec![step(0, 1.), step(2000, 1.), step(2000, 0.)],
+        ..AutomationLane::new(AutomationTarget::Volume)
+    }];
+    let moved = export(&project(vec![track]), "moved");
+    let frames = |samples: &[f32], from: usize, to: usize| samples[from..to].to_vec();
+    let before = [&moved, &steady].map(|samples| frames(samples, 0, 1960));
+    assert!(
+        before[0]
+            .iter()
+            .zip(&before[1])
+            .all(|(a, b)| (a - b).abs() < 1e-4)
+    );
+    assert!(loudest(&frames(&moved, 1900, 1960)).1 > 0.05);
+    assert_eq!(loudest(&frames(&moved, 2040, 4800)).1, 0.);
+}
+
 /// `RESONARA_TEST_SIDECHAIN` holds the ID of a unit and the values of parameters
 /// that let it react to its side chain, such as `aufx.abcd.wxyz 3=1 7=0.5`.
 #[test]

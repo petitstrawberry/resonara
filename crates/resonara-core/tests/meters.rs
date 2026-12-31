@@ -21,6 +21,7 @@ fn track(samples: Vec<[f32; 2]>, gain: f32, pan: f32) -> Track {
         solo: false,
         routing: resonara_core::ChannelRouting::default(),
         instrument: None,
+        automation: vec![],
     }
 }
 fn take(peak: &AtomicU32) -> f32 {

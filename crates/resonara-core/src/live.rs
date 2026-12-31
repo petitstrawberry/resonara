@@ -543,7 +543,9 @@ fn same_structure(a: &Project, b: &Project) -> bool {
 fn same_sources(a: &Project, b: &Project) -> bool {
     a.tracks.len() == b.tracks.len()
         && a.tracks.iter().zip(&b.tracks).all(|(a, b)| {
-            a.instrument.as_ref().map(|i| &i.regions) == b.instrument.as_ref().map(|i| &i.regions)
+            a.automation == b.automation
+                && a.instrument.as_ref().map(|i| &i.regions)
+                    == b.instrument.as_ref().map(|i| &i.regions)
                 && a.clips.len() == b.clips.len()
                 && a.clips.iter().zip(&b.clips).all(|(a, b)| {
                     a.start == b.start

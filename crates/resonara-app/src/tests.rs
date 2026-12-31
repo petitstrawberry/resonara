@@ -159,6 +159,7 @@ pub(super) fn project() -> Project {
                 solo: false,
                 routing: Default::default(),
                 instrument: None,
+                automation: vec![],
             })
             .collect(),
         ..Project::default()
@@ -1012,7 +1013,7 @@ fn spectrum_gain_and_peak_scales_match_independent_reference_anchors() {
         (-3., 0.933),
         (0., 1.),
     ];
-    assert_eq!(crate::scale::GAIN_SCALE, gain);
+    assert_eq!(resonara_core::fader::GAIN_SCALE, gain);
     assert_eq!(crate::scale::PEAK_SCALE, peak);
     for (curve, anchors) in [
         (

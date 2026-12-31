@@ -65,6 +65,7 @@ fn clap_smoke(directory: &Path, play: bool) -> Result<()> {
             }],
             routing: Default::default(),
             instrument: None,
+            automation: vec![],
         }],
         ..Default::default()
     };

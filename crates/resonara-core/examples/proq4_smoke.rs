@@ -90,6 +90,7 @@ fn main() -> Result<()> {
             }],
             routing: Default::default(),
             instrument: None,
+            automation: vec![],
         }],
         ..Default::default()
     };
