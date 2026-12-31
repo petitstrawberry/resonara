@@ -508,11 +508,11 @@ impl ElementRenderObject for SlotRender {
                 {
                     self.pressed = None;
                 }
-                self.hovered = self.hit(*x, *y);
+                self.hovered = self.hit(x.floor() as i32, y.floor() as i32);
                 true
             }
             Event::Mouse(MouseEvent::Moved { x, y }) => {
-                let hovered = self.hit(*x, *y);
+                let hovered = self.hit(x.floor() as i32, y.floor() as i32);
                 let changed = self.hovered != hovered;
                 self.hovered = hovered;
                 changed || self.pressed.is_some()
@@ -533,7 +533,7 @@ impl ElementRenderObject for SlotRender {
             Event::Mouse(MouseEvent::ButtonPressed { button, x, y, .. })
                 if matches!(button, MouseButton::Left | MouseButton::Right) =>
             {
-                let Some(hit) = self.hit(*x, *y) else {
+                let Some(hit) = self.hit(x.floor() as i32, y.floor() as i32) else {
                     return false;
                 };
                 self.pressed = Some((
@@ -556,7 +556,7 @@ impl ElementRenderObject for SlotRender {
                     return false;
                 }
                 self.pressed = None;
-                self.hovered = self.hit(*x, *y);
+                self.hovered = self.hit(x.floor() as i32, y.floor() as i32);
                 if self.hovered.is_some()
                     && (pressed_button == MouseButton::Right || self.hovered == Some(hit))
                 {
@@ -629,8 +629,8 @@ mod tests {
     fn press(button: MouseButton, x: i32, y: i32) -> Event {
         Event::Mouse(MouseEvent::ButtonPressed {
             button,
-            x,
-            y,
+            x: x as f32,
+            y: y as f32,
             click_count: 1,
         })
     }
@@ -638,8 +638,8 @@ mod tests {
     fn release(button: MouseButton, x: i32, y: i32) -> Event {
         Event::Mouse(MouseEvent::ButtonReleased {
             button,
-            x,
-            y,
+            x: x as f32,
+            y: y as f32,
             click_count: 1,
         })
     }
@@ -658,7 +658,10 @@ mod tests {
     fn native_slot_clicks_only_activate_on_release_and_repeat_reliably() {
         let (slot, actions) = slot();
         let (mut tree, mut dispatcher) = tree(&slot);
-        dispatcher.dispatch(&mut tree, &Event::Mouse(MouseEvent::Moved { x: 70, y: 13 }));
+        dispatcher.dispatch(
+            &mut tree,
+            &Event::Mouse(MouseEvent::Moved { x: 70., y: 13. }),
+        );
         assert_eq!(actions.counts(), (0, 0, 0));
         for expected in 1..=4 {
             assert!(dispatcher.dispatch(&mut tree, &press(MouseButton::Left, 70, 13)));
@@ -700,7 +703,13 @@ mod tests {
         let (mut tree, mut dispatcher) = tree(&slot);
         for (x, y) in [(-1, 13), (190, 13), (70, -1), (70, 26)] {
             dispatcher.dispatch(&mut tree, &press(MouseButton::Left, 70, 13));
-            dispatcher.dispatch(&mut tree, &Event::Mouse(MouseEvent::Moved { x, y }));
+            dispatcher.dispatch(
+                &mut tree,
+                &Event::Mouse(MouseEvent::Moved {
+                    x: x as f32,
+                    y: y as f32,
+                }),
+            );
             assert!(dispatcher.dispatch(&mut tree, &release(MouseButton::Left, x, y)));
             dispatcher.dispatch(&mut tree, &release(MouseButton::Left, 70, 13));
             assert_eq!(actions.counts(), (0, 0, 0));
@@ -710,8 +719,8 @@ mod tests {
             &mut tree,
             &Event::Mouse(MouseEvent::ButtonCancelled {
                 button: MouseButton::Left,
-                x: 159,
-                y: 13,
+                x: 159.,
+                y: 13.,
             })
         ));
         dispatcher.dispatch(&mut tree, &release(MouseButton::Left, 159, 13));
@@ -732,10 +741,13 @@ mod tests {
         dispatcher.dispatch(&mut tree, &press(MouseButton::Right, 70, 13));
         dispatcher.dispatch(
             &mut tree,
-            &Event::Mouse(MouseEvent::Moved { x: 250, y: 13 }),
+            &Event::Mouse(MouseEvent::Moved { x: 250., y: 13. }),
         );
         dispatcher.dispatch(&mut tree, &release(MouseButton::Right, 250, 13));
-        dispatcher.dispatch(&mut tree, &Event::Mouse(MouseEvent::Moved { x: 70, y: 13 }));
+        dispatcher.dispatch(
+            &mut tree,
+            &Event::Mouse(MouseEvent::Moved { x: 70., y: 13. }),
+        );
         dispatcher.dispatch(&mut tree, &release(MouseButton::Right, 70, 13));
         assert_eq!(actions.counts(), (0, 0, 1));
     }

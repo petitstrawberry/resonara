@@ -9,16 +9,14 @@ repository = "https://github.com/petitstrawberry/resonara"
 [features]
 default = ["std"]
 std = ["scarlet-ui/std"]
-scarlet = ["scarlet-ui/legacy-scarlet-std", "dep:scarlet-std"]
+scarlet = ["std"]
 [dependencies]
 scarlet-clap-gui = { path = "../../../crates/scarlet-clap-gui" }
-scarlet-ui = { git = "https://github.com/petitstrawberry/scarlet-ui", rev = "b6a7bec8bc33b2abbf8dda1397529ab836e91ead", default-features = false }
+scarlet-ui = { git = "https://github.com/petitstrawberry/scarlet-ui", rev = "ff535a98d6572d8df406933e0027d3034d46d3ad", default-features = false }
 
 libm = "0.2"
 core_maths = "0.1"
-[target.'cfg(target_os = "scarlet")'.dependencies]
-scarlet-std = { git = "https://github.com/petitstrawberry/Scarlet", rev = "5d0fe3ac8c97289a28599bac22fca4ac26a5f9ca", optional = true }
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "=0.6.4"
+objc2 = "=0.6.5"
 objc2-foundation = { version = "=0.3.2", features = ["NSString", "NSThread"] }
 objc2-app-kit = { version = "=0.3.2", features = ["NSView", "NSResponder", "NSEvent", "NSGraphics", "NSBitmapImageRep", "NSImage", "NSImageRep"] }

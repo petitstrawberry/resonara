@@ -618,7 +618,7 @@ impl Daw {
                     map(clip.edit.fade_in.min(clip.frames)).clamp(5., e.waveform_size().width - 5.);
                 let fade_out_x = map(clip.frames - clip.edit.fade_out.min(clip.frames))
                     .clamp(5., e.waveform_size().width - 5.);
-                if *y <= 14
+                if *y <= 14.
                     && !self.region_processing_active()
                     && ((*x as f32 - fade_in_x).abs() <= 8. || (*x as f32 - fade_out_x).abs() <= 8.)
                 {
@@ -675,8 +675,8 @@ impl Daw {
                     return true;
                 }
                 let width = e.waveform_size().width;
-                if *x < 0 || *x as f32 > width {
-                    let direction = if *x < 0 { -1. } else { 1. };
+                if *x < 0. || *x > width {
+                    let direction = if *x < 0. { -1. } else { 1. };
                     e.set_view(
                         e.start.get() + e.span.get() * direction * 0.04,
                         e.span.get(),
@@ -739,7 +739,7 @@ impl Daw {
                 } else if e.modifiers.get().alt {
                     self.editor_amplitude(2f32.powf(*delta_y as f32 / 240.));
                 } else {
-                    let delta = if *delta_x != 0 { *delta_x } else { *delta_y };
+                    let delta = if *delta_x != 0. { *delta_x } else { *delta_y };
                     // Native deltas are already normalized to the user's scroll direction.
                     self.editor_scroll(delta as f64 / 480.);
                 }

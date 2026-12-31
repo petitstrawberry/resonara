@@ -299,16 +299,15 @@ impl Daw {
                 .padding_insets(EdgeInsets::new(menu.anchor.x, menu.anchor.y, 0., 0.)),
         )
     }
-    fn ruler_position(&self, x: i32, drag: RulerDrag) -> f64 {
+    fn ruler_position(&self, x: f32, drag: RulerDrag) -> f64 {
         let m = self.model.borrow();
         let end = if m.project.duration() == 0 && self.metronome.get() {
             86400.
         } else {
             m.project.duration() as f64 / m.project.sample_rate as f64
         };
-        let position = (drag.start
-            + (x as f32 / drag.width.max(1.)).clamp(0., 1.) as f64 * drag.span)
-            .clamp(0., end);
+        let position =
+            (drag.start + (x / drag.width.max(1.)).clamp(0., 1.) as f64 * drag.span).clamp(0., end);
         if let Some((begin, end)) = self.region_editor.ruler_bounds.get() {
             return ((position.clamp(begin, end) * m.project.sample_rate as f64).round()
                 / m.project.sample_rate as f64)

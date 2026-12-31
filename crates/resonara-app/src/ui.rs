@@ -56,27 +56,6 @@ pub fn lcd_group(title: &str, control: impl View + Clone + 'static, width: f32) 
 }
 
 #[derive(Clone)]
-pub struct AnyView(pub Box<dyn View>);
-impl AnyView {
-    pub fn new(view: impl View + 'static) -> Self {
-        Self(Box::new(view))
-    }
-}
-impl View for AnyView {
-    fn create_element(&self) -> Box<dyn scarlet_ui::Element> {
-        Box::new(scarlet_ui::ComponentElement::new_with_builder(
-            self.clone(),
-            |s| s.0.clone(),
-        ))
-    }
-    fn listenables(&self) -> Vec<&dyn Listenable> {
-        self.0.listenables()
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-#[derive(Clone)]
 pub struct Children(pub Vec<Box<dyn View>>);
 impl ViewTuple for Children {
     fn create_elements(&self) -> Vec<Box<dyn scarlet_ui::Element>> {
@@ -184,7 +163,7 @@ impl View for ShortcutBoundary {
 struct ShortcutBoundaryElement {
     inner: Box<dyn scarlet_ui::Element>,
     suppress: bool,
-    horizontal: Option<std::rc::Rc<dyn Fn(i32)>>,
+    horizontal: Option<std::rc::Rc<dyn Fn(f32)>>,
     input: Option<InputCallback>,
     track_area: Option<Option<usize>>,
 }
@@ -309,7 +288,7 @@ impl scarlet_ui::Element for ShortcutBoundaryElement {
                 Event::Mouse(scarlet_ui::event::MouseEvent::Wheel { delta_x, .. }),
             ) = (&self.horizontal, e)
             {
-                if *delta_x != 0 {
+                if *delta_x != 0.0 {
                     horizontal(*delta_x);
                     return true;
                 }
@@ -318,7 +297,7 @@ impl scarlet_ui::Element for ShortcutBoundaryElement {
         if phase == Phase::Capture {
             if let Some(horizontal) = &self.horizontal {
                 if let Event::Mouse(scarlet_ui::event::MouseEvent::Wheel { delta_x, .. }) = e {
-                    if *delta_x != 0 {
+                    if *delta_x != 0.0 {
                         horizontal(*delta_x);
                         return true;
                     }
@@ -359,7 +338,7 @@ impl scarlet_ui::Element for ShortcutBoundaryElement {
 
 /// Route horizontal wheel motion before a vertical ScrollView captures it.
 #[derive(Clone)]
-pub struct HorizontalWheel(pub AnyView, pub std::rc::Rc<dyn Fn(i32)>);
+pub struct HorizontalWheel(pub AnyView, pub std::rc::Rc<dyn Fn(f32)>);
 impl View for HorizontalWheel {
     fn create_element(&self) -> Box<dyn scarlet_ui::Element> {
         Box::new(ShortcutBoundaryElement {

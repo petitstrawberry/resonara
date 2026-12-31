@@ -222,6 +222,7 @@ struct Daw {
     last_playhead: Rc<Cell<Instant>>,
     last_frame: Rc<Cell<u64>>,
     profiler: Rc<RefCell<profiling::Profiler>>,
+    ticker: Rc<RefCell<Option<scarlet_ui::TimerHandle>>>,
 }
 fn state<T: 'static>(id: u64, value: T) -> State<T> {
     State::new(StateId::new(id as u32), value)
@@ -316,6 +317,7 @@ impl Daw {
             last_playhead: Rc::new(Cell::new(Instant::now())),
             last_frame: Rc::new(Cell::new(0)),
             profiler: Rc::new(RefCell::new(profiling::Profiler::from_env())),
+            ticker: Rc::new(RefCell::new(None)),
         };
         s.refresh(true);
         s
@@ -1309,7 +1311,7 @@ impl Daw {
                 self.cancel_drag();
                 true
             }
-            Event::Mouse(MouseEvent::Wheel { delta_x, .. }) if *delta_x != 0 => {
+            Event::Mouse(MouseEvent::Wheel { delta_x, .. }) if *delta_x != 0.0 => {
                 self.suspend_follow();
                 self.view_start.set(
                     (self.view_start.get()
@@ -2527,6 +2529,12 @@ impl Application for Daw {
         _: &mut dyn scarlet_ui::PlatformWindow,
     ) {
         self.window_id.set(Some(context.window_id));
+        // Playback, meters, workers and plugin timers are polled once per cycle.
+        // The runner sleeps between events, so keep a steady wake while open.
+        *self.ticker.borrow_mut() = Some(scarlet_ui::every(
+            std::time::Duration::from_millis(16),
+            scarlet_ui::wake_application,
+        ));
     }
     fn on_window_resize(&mut self, _: &WindowContext, _: u32, _: u32) {
         // Native resize events may be queued echoes. Publish the final actual
@@ -2548,6 +2556,7 @@ impl Application for Daw {
     }
     fn on_window_sync(&mut self, _: &WindowContext, _: &mut dyn scarlet_ui::PlatformWindow) {
         self.profiler.borrow_mut().sync();
+        self.tick();
     }
     fn on_frame_presented(&mut self, _: &WindowContext) {
         self.profiler.borrow_mut().presented();
@@ -2558,7 +2567,10 @@ impl Application for Daw {
             eprintln!("[ScarletUI] {failure}");
         }
     }
-    fn on_idle(&mut self) {
+}
+impl Daw {
+    /// Work that depends on time or on other threads, once per runner cycle.
+    fn tick(&self) {
         self.poll_native_editors(false);
         {
             let mut m = self.model.borrow_mut();

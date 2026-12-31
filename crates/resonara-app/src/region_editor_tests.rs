@@ -264,20 +264,23 @@ fn mounted_editor_drags_backwards_and_pointer_cancel_restores_previous_selection
     assert!(origin.x >= SIDEBAR);
     assert!(origin.y >= TOOLBAR + RULER);
     let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    let at = |fraction: f32| (origin.x + size.width * fraction).round() as i32;
+    let at = |fraction: f32| (origin.x + size.width * fraction).round();
     let y = (origin.y + size.height * 0.5) as i32;
     for e in [
         MouseEvent::ButtonPressed {
             button: MouseButton::Left,
             x: at(0.75),
-            y,
+            y: y as f32,
             click_count: 1,
         },
-        MouseEvent::Moved { x: at(0.25), y },
+        MouseEvent::Moved {
+            x: at(0.25),
+            y: y as f32,
+        },
         MouseEvent::ButtonReleased {
             button: MouseButton::Left,
             x: at(0.25),
-            y,
+            y: y as f32,
             click_count: 1,
         },
     ] {
@@ -293,14 +296,17 @@ fn mounted_editor_drags_backwards_and_pointer_cancel_restores_previous_selection
         MouseEvent::ButtonPressed {
             button: MouseButton::Left,
             x: at(0.4),
-            y,
+            y: y as f32,
             click_count: 1,
         },
-        MouseEvent::Moved { x: at(0.95), y },
+        MouseEvent::Moved {
+            x: at(0.95),
+            y: y as f32,
+        },
         MouseEvent::ButtonCancelled {
             button: MouseButton::Left,
             x: at(0.95),
-            y,
+            y: y as f32,
         },
     ] {
         assert!(dispatcher.dispatch(&mut tree, &Event::Mouse(e)));
@@ -420,14 +426,14 @@ fn mounted_editor_minimum_pane_keeps_waveform_inside_bounds_and_commits_release_
     for event in [
         MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x,
-            y,
+            x: x as f32,
+            y: y as f32,
             click_count: 1,
         },
         MouseEvent::ButtonReleased {
             button: MouseButton::Left,
-            x: x + 100,
-            y,
+            x: (x + 100) as f32,
+            y: y as f32,
             click_count: 1,
         },
     ] {
@@ -742,12 +748,12 @@ fn fade_handle_preview_cancel_and_commit_are_transactional() {
     let before = s.model.borrow().undo.len();
     let press = Event::Mouse(MouseEvent::ButtonPressed {
         button: MouseButton::Left,
-        x: 5,
-        y: 5,
+        x: 5.,
+        y: 5.,
         click_count: 1,
     });
     assert!(s.editor_event(&press));
-    assert!(s.editor_event(&Event::Mouse(MouseEvent::Moved { x: 126, y: 10 })));
+    assert!(s.editor_event(&Event::Mouse(MouseEvent::Moved { x: 126., y: 10. })));
     assert!(s.region_editor.fade_preview.get().unwrap().0 > 100);
     assert_eq!(s.model.borrow().project.tracks[0].clips[0].edit.fade_in, 0);
     key(&s, KeyCode::Escape, KeyModifiers::default());
@@ -756,8 +762,8 @@ fn fade_handle_preview_cancel_and_commit_are_transactional() {
     assert!(s.editor_event(&press));
     assert!(s.editor_event(&Event::Mouse(MouseEvent::ButtonReleased {
         button: MouseButton::Left,
-        x: 126,
-        y: 10,
+        x: 126.,
+        y: 10.,
         click_count: 1
     })));
     assert_eq!(s.model.borrow().undo.len(), before + 1);
@@ -785,14 +791,14 @@ fn shift_click_and_boundary_drag_extend_selection_without_seeking() {
     let x = (100. / 800. * s.region_editor.waveform_size().width) as i32;
     s.editor_event(&Event::Mouse(MouseEvent::ButtonPressed {
         button: MouseButton::Left,
-        x,
-        y: 30,
+        x: x as f32,
+        y: 30.,
         click_count: 1,
     }));
     s.editor_event(&Event::Mouse(MouseEvent::ButtonReleased {
         button: MouseButton::Left,
-        x: x + 20,
-        y: 30,
+        x: (x + 20) as f32,
+        y: 30.,
         click_count: 1,
     }));
     let range = s.region_editor.selection.get().range();
@@ -804,8 +810,8 @@ fn shift_click_and_boundary_drag_extend_selection_without_seeking() {
     });
     s.editor_event(&Event::Mouse(MouseEvent::ButtonPressed {
         button: MouseButton::Left,
-        x: 500,
-        y: 30,
+        x: 500.,
+        y: 30.,
         click_count: 1,
     }));
     assert_eq!(s.region_editor.selection.get().anchor, 400);
@@ -822,16 +828,16 @@ fn editor_ruler_seek_and_cancel_use_absolute_clip_offset_and_preserve_range() {
     let width = s.region_editor.waveform_size().width;
     let press = Event::Mouse(MouseEvent::ButtonPressed {
         button: MouseButton::Left,
-        x: (width / 2.) as i32,
-        y: 5,
+        x: (width / 2.) as f32,
+        y: 5.,
         click_count: 1,
     });
     s.snap.set(true); // Musical arrangement snap must not quantize audio positions.
     s.editor_ruler_event(&press);
     s.editor_ruler_event(&Event::Mouse(MouseEvent::ButtonReleased {
         button: MouseButton::Left,
-        x: (width / 2.) as i32,
-        y: 5,
+        x: (width / 2.) as f32,
+        y: 5.,
         click_count: 1,
     }));
     assert!((s.playhead.get() - 0.1).abs() < 0.0002);
@@ -839,13 +845,13 @@ fn editor_ruler_seek_and_cancel_use_absolute_clip_offset_and_preserve_range() {
     let before = s.playhead.get();
     s.editor_ruler_event(&Event::Mouse(MouseEvent::ButtonPressed {
         button: MouseButton::Left,
-        x: 0,
-        y: 5,
+        x: 0.,
+        y: 5.,
         click_count: 1,
     }));
     s.editor_ruler_event(&Event::Mouse(MouseEvent::Moved {
-        x: width as i32,
-        y: 5,
+        x: width as f32,
+        y: 5.,
     }));
     assert!(s.playhead.get() > before);
     assert!(s.cancel_ruler_drag());
@@ -856,8 +862,8 @@ fn editor_ruler_seek_and_cancel_use_absolute_clip_offset_and_preserve_range() {
     s.editor_ruler_event(&press);
     s.editor_ruler_event(&Event::Mouse(MouseEvent::ButtonReleased {
         button: MouseButton::Left,
-        x: (width / 4.) as i32,
-        y: 5,
+        x: (width / 4.) as f32,
+        y: 5.,
         click_count: 1,
     }));
     assert!(Arc::ptr_eq(
@@ -885,8 +891,8 @@ fn mounted_editor_ruler_drags_outside_bounds_and_escape_restores_transport() {
     let mut dispatcher = scarlet_ui::EventDispatcher::new();
     let press = Event::Mouse(MouseEvent::ButtonPressed {
         button: MouseButton::Left,
-        x,
-        y,
+        x: x as f32,
+        y: y as f32,
         click_count: 1,
     });
     assert!(dispatcher.dispatch(&mut tree, &press));
@@ -895,8 +901,8 @@ fn mounted_editor_ruler_drags_outside_bounds_and_escape_restores_transport() {
     assert!(dispatcher.dispatch(
         &mut tree,
         &Event::Mouse(MouseEvent::Moved {
-            x: (origin.x + size.width + 100.) as i32,
-            y: y + 100
+            x: (origin.x + size.width + 100.) as f32,
+            y: (y + 100) as f32
         })
     ));
     assert_eq!(s.playhead.get(), 0.15);
@@ -913,8 +919,8 @@ fn mounted_editor_ruler_drags_outside_bounds_and_escape_restores_transport() {
         &mut tree,
         &Event::Mouse(MouseEvent::ButtonReleased {
             button: MouseButton::Left,
-            x,
-            y,
+            x: x as f32,
+            y: y as f32,
             click_count: 1,
         }),
     );
@@ -924,8 +930,8 @@ fn mounted_editor_ruler_drags_outside_bounds_and_escape_restores_transport() {
         &mut tree,
         &Event::Mouse(MouseEvent::ButtonReleased {
             button: MouseButton::Left,
-            x,
-            y,
+            x: x as f32,
+            y: y as f32,
             click_count: 1
         })
     ));
@@ -956,8 +962,8 @@ fn mounted_editor_context_menu_copy_and_paste_use_the_selected_range() {
         &mut tree,
         &Event::Mouse(MouseEvent::ButtonPressed {
             button: MouseButton::Right,
-            x: (origin.x + 50.) as i32,
-            y: (origin.y + 40.) as i32,
+            x: (origin.x + 50.) as f32,
+            y: (origin.y + 40.) as f32,
             click_count: 1
         })
     ));
@@ -1002,8 +1008,8 @@ fn changing_selected_region_cancels_editor_ruler_preview() {
     let s = fixture();
     let event = Event::Mouse(MouseEvent::ButtonPressed {
         button: MouseButton::Left,
-        x: 100,
-        y: 10,
+        x: 100.,
+        y: 10.,
         click_count: 1,
     });
     assert!(s.editor_ruler_event(&event));
@@ -1040,19 +1046,19 @@ fn zero_crossing_uses_raw_dominant_channel_and_scrollbar_does_not_edit_audio() {
     s.editor_scrollbar_event(
         &Event::Mouse(MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x: 10,
-            y: 10,
+            x: 10.,
+            y: 10.,
             click_count: 1,
         }),
         400.,
     );
-    s.editor_scrollbar_event(&Event::Mouse(MouseEvent::Moved { x: 160, y: 10 }), 400.);
+    s.editor_scrollbar_event(&Event::Mouse(MouseEvent::Moved { x: 160., y: 10. }), 400.);
     assert_eq!(s.region_editor.start.get(), 300.);
     s.editor_scrollbar_event(
         &Event::Mouse(MouseEvent::ButtonCancelled {
             button: MouseButton::Left,
-            x: 160,
-            y: 10,
+            x: 160.,
+            y: 10.,
         }),
         400.,
     );

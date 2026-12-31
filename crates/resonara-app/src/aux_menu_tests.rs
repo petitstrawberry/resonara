@@ -23,14 +23,14 @@ fn click(dispatcher: &mut EventDispatcher, tree: &mut ElementTree, point: Point)
     for event in [
         MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x: point.x as i32,
-            y: point.y as i32,
+            x: point.x as f32,
+            y: point.y as f32,
             click_count: 1,
         },
         MouseEvent::ButtonReleased {
             button: MouseButton::Left,
-            x: point.x as i32,
-            y: point.y as i32,
+            x: point.x as f32,
+            y: point.y as f32,
             click_count: 1,
         },
     ] {

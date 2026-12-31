@@ -412,11 +412,11 @@ impl ElementRenderObject for SlotRender {
                 {
                     self.pressed = None;
                 }
-                self.hovered = self.hit(*x, *y);
+                self.hovered = self.hit(x.floor() as i32, y.floor() as i32);
                 true
             }
             Event::Mouse(MouseEvent::Moved { x, y }) => {
-                let hovered = self.hit(*x, *y);
+                let hovered = self.hit(x.floor() as i32, y.floor() as i32);
                 let changed = self.hovered != hovered;
                 self.hovered = hovered;
                 changed || self.pressed.is_some()
@@ -437,7 +437,7 @@ impl ElementRenderObject for SlotRender {
             Event::Mouse(MouseEvent::ButtonPressed { button, x, y, .. })
                 if matches!(button, MouseButton::Left | MouseButton::Right) =>
             {
-                let Some(hit) = self.hit(*x, *y) else {
+                let Some(hit) = self.hit(x.floor() as i32, y.floor() as i32) else {
                     return false;
                 };
                 if *button == MouseButton::Left && hit == Hit::Gain {
@@ -463,7 +463,7 @@ impl ElementRenderObject for SlotRender {
                     return false;
                 }
                 self.pressed = None;
-                self.hovered = self.hit(*x, *y);
+                self.hovered = self.hit(x.floor() as i32, y.floor() as i32);
                 if self.hovered.is_some()
                     && (pressed_button == MouseButton::Right || self.hovered == Some(hit))
                 {
@@ -570,8 +570,8 @@ mod tests {
     fn press(button: MouseButton, x: i32, y: i32) -> Event {
         Event::Mouse(MouseEvent::ButtonPressed {
             button,
-            x,
-            y,
+            x: x as f32,
+            y: y as f32,
             click_count: 1,
         })
     }
@@ -579,8 +579,8 @@ mod tests {
     fn release(button: MouseButton, x: i32, y: i32) -> Event {
         Event::Mouse(MouseEvent::ButtonReleased {
             button,
-            x,
-            y,
+            x: x as f32,
+            y: y as f32,
             click_count: 1,
         })
     }
@@ -715,8 +715,8 @@ mod tests {
         h.event(press(MouseButton::Left, 180, 13));
         assert!(h.event(Event::Mouse(MouseEvent::ButtonCancelled {
             button: MouseButton::Left,
-            x: 180,
-            y: 13
+            x: 180.,
+            y: 13.
         })));
         h.event(release(MouseButton::Left, 180, 13));
         assert_eq!(h.counts(), (0, 0, 0));
@@ -735,16 +735,16 @@ mod tests {
             assert_eq!(h.counts(), (0, index + 1, 0));
         }
         h.event(press(MouseButton::Right, 158, 13));
-        h.event(Event::Mouse(MouseEvent::Moved { x: 220, y: 13 }));
+        h.event(Event::Mouse(MouseEvent::Moved { x: 220., y: 13. }));
         h.event(release(MouseButton::Right, 220, 13));
-        h.event(Event::Mouse(MouseEvent::Moved { x: 158, y: 13 }));
+        h.event(Event::Mouse(MouseEvent::Moved { x: 158., y: 13. }));
         h.event(release(MouseButton::Right, 158, 13));
         assert_eq!(h.counts(), (0, 4, 0));
         h.event(press(MouseButton::Right, 158, 13));
         h.event(Event::Mouse(MouseEvent::ButtonCancelled {
             button: MouseButton::Right,
-            x: 158,
-            y: 13,
+            x: 158.,
+            y: 13.,
         }));
         h.event(release(MouseButton::Right, 158, 13));
         assert_eq!(h.counts(), (0, 4, 0));
@@ -758,7 +758,7 @@ mod tests {
         h.event(press(MouseButton::Left, 158, 13));
         assert!(h.dragging.get());
         assert_eq!(h.gain.get(), initial);
-        h.event(Event::Mouse(MouseEvent::Moved { x: 220, y: -11 }));
+        h.event(Event::Mouse(MouseEvent::Moved { x: 220., y: -11. }));
         close(
             h.gain.get(),
             gain_from_fraction(gain_to_fraction(initial) + 0.2),
@@ -769,15 +769,15 @@ mod tests {
             slot_element(h.tree.root().unwrap()).children()[0].id(),
             knob_id
         );
-        h.event(Event::Mouse(MouseEvent::Moved { x: 220, y: -23 }));
+        h.event(Event::Mouse(MouseEvent::Moved { x: 220., y: -23. }));
         close(
             h.gain.get(),
             gain_from_fraction(gain_to_fraction(initial) + 0.3),
         );
         assert!(h.event(Event::Mouse(MouseEvent::ButtonCancelled {
             button: MouseButton::Left,
-            x: 220,
-            y: -23
+            x: 220.,
+            y: -23.
         })));
         assert_eq!(h.gain.get(), initial);
         assert!(!h.dragging.get());
@@ -794,7 +794,7 @@ mod tests {
         let mut h = Harness::new();
         let initial_fraction = gain_to_fraction(h.gain.get());
         h.event(press(MouseButton::Left, 158, 13));
-        h.event(Event::Mouse(MouseEvent::Moved { x: 158, y: 1 }));
+        h.event(Event::Mouse(MouseEvent::Moved { x: 158., y: 1. }));
         let changed = h.slot.knob.as_ref().unwrap().changed.clone();
         // Application reconciliation constructs a new SendKnob, not merely a
         // clone of the old view. Its native child must keep capture/drag origin.
@@ -806,7 +806,7 @@ mod tests {
         ));
         h.slot.level_label = ui::db(h.gain.get());
         h.update();
-        h.event(Event::Mouse(MouseEvent::Moved { x: 220, y: -11 }));
+        h.event(Event::Mouse(MouseEvent::Moved { x: 220., y: -11. }));
         close(h.gain.get(), gain_from_fraction(initial_fraction + 0.2));
         assert!(h.event(release(MouseButton::Left, 220, -11)));
         assert!(!h.dragging.get());
@@ -834,7 +834,7 @@ mod tests {
         assert!(h.event(key(KeyCode::F(10), true)));
         assert_eq!((h.open.get(), h.context.get()), (1, 1));
         h.event(press(MouseButton::Left, 158, 13));
-        h.event(Event::Mouse(MouseEvent::Moved { x: 158, y: -11 }));
+        h.event(Event::Mouse(MouseEvent::Moved { x: 158., y: -11. }));
         assert!(h.gain.get() > 0.);
         assert!(h.event(key(KeyCode::Escape, false)));
         assert_eq!(h.gain.get(), 0.);

@@ -142,7 +142,7 @@ impl PluginView {
     }
     fn mouse(&self, e: &NSEvent, kind: u8) {
         let p = self.convertPoint_fromView(e.locationInWindow(), None);
-        let (x, y) = (p.x as i32, p.y as i32);
+        let (x, y) = (p.x as f32, p.y as f32);
         let event = match kind {
             0 => MouseEvent::ButtonPressed {
                 button: MouseButton::Left,

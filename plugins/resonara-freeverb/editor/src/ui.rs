@@ -9,27 +9,6 @@ pub const MUTED: Color = Color::rgb_f32(0.60, 0.65, 0.71);
 pub const ACCENT: Color = Color::rgb_f32(0.35, 0.77, 0.75);
 pub const GOLD: Color = Color::rgb_f32(0.98, 0.74, 0.34);
 #[derive(Clone)]
-pub struct AnyView(pub Box<dyn View>);
-impl AnyView {
-    pub fn new(view: impl View + 'static) -> Self {
-        Self(Box::new(view))
-    }
-}
-impl View for AnyView {
-    fn create_element(&self) -> Box<dyn scarlet_ui::Element> {
-        Box::new(scarlet_ui::ComponentElement::new_with_builder(
-            self.clone(),
-            |s| s.0.clone(),
-        ))
-    }
-    fn listenables(&self) -> Vec<&dyn Listenable> {
-        self.0.listenables()
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-#[derive(Clone)]
 pub struct Children(pub Vec<Box<dyn View>>);
 impl ViewTuple for Children {
     fn create_elements(&self) -> Vec<Box<dyn scarlet_ui::Element>> {

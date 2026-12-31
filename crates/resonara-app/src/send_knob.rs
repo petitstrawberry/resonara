@@ -522,21 +522,24 @@ mod tests {
         fn press(&mut self, click_count: u8) {
             assert!(self.event(Event::Mouse(MouseEvent::ButtonPressed {
                 button: MouseButton::Left,
-                x: 16,
-                y: 16,
+                x: 16.,
+                y: 16.,
                 click_count,
             })));
         }
 
         fn move_to(&mut self, y: i32) {
-            assert!(self.event(Event::Mouse(MouseEvent::Moved { x: 16, y })));
+            assert!(self.event(Event::Mouse(MouseEvent::Moved {
+                x: 16.,
+                y: y as f32
+            })));
         }
 
         fn release(&mut self, y: i32) {
             self.event(Event::Mouse(MouseEvent::ButtonReleased {
                 button: MouseButton::Left,
-                x: 16,
-                y,
+                x: 16.,
+                y: y as f32,
                 click_count: 1,
             }));
         }
@@ -636,8 +639,8 @@ mod tests {
             } else {
                 assert!(h.event(Event::Mouse(MouseEvent::ButtonCancelled {
                     button: MouseButton::Left,
-                    x: 16,
-                    y: -42,
+                    x: 16.,
+                    y: -42.,
                 })));
             }
             assert_eq!(h.gain.get(), before);

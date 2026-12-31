@@ -615,22 +615,22 @@ mod tests {
         assert!(render.handle_event(
             &Event::Mouse(MouseEvent::ButtonPressed {
                 button: MouseButton::Left,
-                x: 16,
-                y: 50,
+                x: 16.,
+                y: 50.,
                 click_count: 1,
             }),
             Phase::Target
         ));
         assert!(render.handle_event(
-            &Event::Mouse(MouseEvent::Moved { x: 16, y: 10 }),
+            &Event::Mouse(MouseEvent::Moved { x: 16., y: 10. }),
             Phase::Target
         ));
         assert_ne!(text.get(), "0.8765432109876543");
         assert!(render.handle_event(
             &Event::Mouse(MouseEvent::ButtonCancelled {
                 button: MouseButton::Left,
-                x: 16,
-                y: 10
+                x: 16.,
+                y: 10.
             }),
             Phase::Target
         ));
@@ -788,15 +788,15 @@ mod tests {
         let press = |click_count| {
             Event::Mouse(MouseEvent::ButtonPressed {
                 button: MouseButton::Left,
-                x: 16,
-                y: 16,
+                x: 16.,
+                y: 16.,
                 click_count,
             })
         };
         let release = |y, click_count| {
             Event::Mouse(MouseEvent::ButtonReleased {
                 button: MouseButton::Left,
-                x: 16,
+                x: 16.,
                 y,
                 click_count,
             })
@@ -804,11 +804,14 @@ mod tests {
         assert!(dispatcher.dispatch(&mut tree, &press(1)));
         assert!(focused.get() && dragging.get());
         assert_eq!(value.get(), 0.4);
-        assert!(dispatcher.dispatch(&mut tree, &Event::Mouse(MouseEvent::Moved { x: 16, y: 4 })));
+        assert!(dispatcher.dispatch(
+            &mut tree,
+            &Event::Mouse(MouseEvent::Moved { x: 16., y: 4. })
+        ));
         assert!((value.get() - 0.6).abs() < 0.00001);
         tree.root_mut().unwrap().update(&knob);
         tree.layout(LayoutConstraints::tight(DIAMETER, DIAMETER));
-        assert!(dispatcher.dispatch(&mut tree, &release(-8, 1)));
+        assert!(dispatcher.dispatch(&mut tree, &release(-8., 1)));
         assert!((value.get() - 0.8).abs() < 0.00001);
         assert!(!dragging.get());
 
@@ -816,9 +819,9 @@ mod tests {
         assert_eq!(value.get(), 0.);
         dispatcher.dispatch(
             &mut tree,
-            &Event::Mouse(MouseEvent::Moved { x: 16, y: -60 }),
+            &Event::Mouse(MouseEvent::Moved { x: 16., y: -60. }),
         );
-        dispatcher.dispatch(&mut tree, &release(25, 2));
+        dispatcher.dispatch(&mut tree, &release(25., 2));
         assert_eq!(value.get(), 0., "Reset must survive movement and release");
         assert!(!dragging.get());
 
@@ -826,20 +829,20 @@ mod tests {
         dispatcher.dispatch(&mut tree, &press(1));
         dispatcher.dispatch(
             &mut tree,
-            &Event::Mouse(MouseEvent::Moved { x: 16, y: -30 }),
+            &Event::Mouse(MouseEvent::Moved { x: 16., y: -30. }),
         );
         assert_ne!(value.get(), -0.3);
         assert!(dispatcher.dispatch(
             &mut tree,
             &Event::Mouse(MouseEvent::ButtonCancelled {
                 button: MouseButton::Left,
-                x: 16,
-                y: -30,
+                x: 16.,
+                y: -30.,
             }),
         ));
         assert_eq!(value.get(), -0.3);
         assert!(!dragging.get());
-        dispatcher.dispatch(&mut tree, &release(-30, 1));
+        dispatcher.dispatch(&mut tree, &release(-30., 1));
         assert_eq!(value.get(), -0.3);
 
         assert!(dispatcher.dispatch(

@@ -216,7 +216,7 @@ fn playing_region_drag_commits_or_cancels_without_stopping_or_seeking() {
                 .load(Ordering::Relaxed),
             2000
         );
-        s.timeline_event(0, &Event::Mouse(MouseEvent::Moved { x: 125, y: 40 }));
+        s.timeline_event(0, &Event::Mouse(MouseEvent::Moved { x: 125., y: 40. }));
         assert_playback_advances(&s, 31);
         if cancel {
             s.cancel_drag();
@@ -225,8 +225,8 @@ fn playing_region_drag_commits_or_cancels_without_stopping_or_seeking() {
                 0,
                 &Event::Mouse(MouseEvent::ButtonReleased {
                     button: MouseButton::Left,
-                    x: 125,
-                    y: 40,
+                    x: 125.,
+                    y: 40.,
                     click_count: 1,
                 }),
             );
@@ -383,8 +383,8 @@ fn window() -> WindowContext {
 fn press(x: i32) -> Event {
     Event::Mouse(MouseEvent::ButtonPressed {
         button: MouseButton::Left,
-        x,
-        y: 40,
+        x: x as f32,
+        y: 40.,
         click_count: 1,
     })
 }
@@ -459,7 +459,13 @@ fn cancelled_move_and_edge_trims_restore_the_entire_snapshot() {
                 .as_ref()
                 .is_some_and(|d| d.mode == mode)
         );
-        assert!(s.timeline_event(0, &Event::Mouse(MouseEvent::Moved { x: moved_x, y: 40 })));
+        assert!(s.timeline_event(
+            0,
+            &Event::Mouse(MouseEvent::Moved {
+                x: moved_x as f32,
+                y: 40.
+            })
+        ));
         {
             let m = s.model.borrow();
             let c = &m.project.tracks[0].clips[0];
@@ -474,8 +480,8 @@ fn cancelled_move_and_edge_trims_restore_the_entire_snapshot() {
             0,
             &Event::Mouse(MouseEvent::ButtonCancelled {
                 button: MouseButton::Left,
-                x: moved_x,
-                y: 40,
+                x: moved_x as f32,
+                y: 40.,
             })
         ));
         assert_snapshot(&s.model.borrow(), &before);
@@ -492,14 +498,20 @@ fn released_drag_commits_one_edit_and_can_be_undone() {
     let before = Daw::snapshot(&s.model.borrow());
     s.timeline_event(0, &press(100));
     for x in [125, 150] {
-        s.timeline_event(0, &Event::Mouse(MouseEvent::Moved { x, y: 40 }));
+        s.timeline_event(
+            0,
+            &Event::Mouse(MouseEvent::Moved {
+                x: x as f32,
+                y: 40.,
+            }),
+        );
     }
     s.timeline_event(
         0,
         &Event::Mouse(MouseEvent::ButtonReleased {
             button: MouseButton::Left,
-            x: 150,
-            y: 40,
+            x: 150.,
+            y: 40.,
             click_count: 1,
         }),
     );
@@ -765,6 +777,7 @@ fn empty_project_actions_are_safe_and_failed_edits_do_not_dirty_it() {
 }
 
 fn dispatched_click(tree: &mut scarlet_ui::ElementTree, x: i32, y: i32) -> String {
+    let (x, y) = (x as f32, y as f32);
     let mut dispatcher = scarlet_ui::EventDispatcher::new();
     let path = dispatcher
         .hit_test_with_path(tree, Point::new(x as f32, y as f32))
@@ -850,9 +863,9 @@ fn complete_daw_tree_routes_a_timeline_click() {
     tree.layout(scarlet_ui::LayoutConstraints::tight(1280., 790.));
     let (origin, size) =
         find_canvas(tree.root().unwrap(), Point::ZERO).expect("No waveform canvas in Daw tree");
-    let x = (origin.x + size.width * 0.12).round() as i32;
-    let y = (origin.y + ROW * 0.5).round() as i32;
-    let path = dispatched_click(&mut tree, x, y);
+    let x = (origin.x + size.width * 0.12).round();
+    let y = (origin.y + ROW * 0.5).round();
+    let path = dispatched_click(&mut tree, x as i32, y as i32);
     assert_eq!(
         s.model.borrow().selected,
         0,
@@ -901,8 +914,8 @@ fn arrangement_routes_horizontal_wheel_without_blocking_vertical_tracks() {
         Event::Mouse(MouseEvent::Wheel {
             delta_x,
             delta_y,
-            x: 310,
-            y: 72,
+            x: 310.,
+            y: 72.,
             phase,
             source: ScrollSource::Trackpad,
         })
@@ -912,7 +925,7 @@ fn arrangement_routes_horizontal_wheel_without_blocking_vertical_tracks() {
     let expected_step = 120. * 0.25 / width * s.view_span.get();
     // Native ScrollView subtracts the scaled wheel delta: a negative delta
     // scrolls toward later timeline content, and a positive one toward zero.
-    assert!(dispatcher.dispatch(&mut tree, &wheel(-120, 0, WheelPhase::Started)));
+    assert!(dispatcher.dispatch(&mut tree, &wheel(-120.0, 0.0, WheelPhase::Started)));
     assert!(
         (s.view_start.get() - (1. + expected_step)).abs() < 1e-9,
         "Rightward timeline scrolling must match native ScrollView direction and scale"
@@ -921,46 +934,46 @@ fn arrangement_routes_horizontal_wheel_without_blocking_vertical_tracks() {
         arrangement_scroll_offset(tree.root().unwrap()).unwrap().1,
         before_y
     );
-    dispatcher.dispatch(&mut tree, &wheel(0, 0, WheelPhase::Ended));
-    assert!(dispatcher.dispatch(&mut tree, &wheel(120, 0, WheelPhase::Started)));
+    dispatcher.dispatch(&mut tree, &wheel(0.0, 0.0, WheelPhase::Ended));
+    assert!(dispatcher.dispatch(&mut tree, &wheel(120.0, 0.0, WheelPhase::Started)));
     assert!(
         (s.view_start.get() - 1.).abs() < 1e-9,
         "Leftward scrolling should undo an equal rightward gesture"
     );
-    dispatcher.dispatch(&mut tree, &wheel(0, 0, WheelPhase::Ended));
-    assert!(dispatcher.dispatch(&mut tree, &wheel(10_000, 0, WheelPhase::Started)));
+    dispatcher.dispatch(&mut tree, &wheel(0.0, 0.0, WheelPhase::Ended));
+    assert!(dispatcher.dispatch(&mut tree, &wheel(10_000.0, 0.0, WheelPhase::Started)));
     assert_eq!(
         s.view_start.get(),
         0.,
         "Leftward scrolling must clamp at the timeline origin"
     );
-    dispatcher.dispatch(&mut tree, &wheel(0, 0, WheelPhase::Ended));
+    dispatcher.dispatch(&mut tree, &wheel(0.0, 0.0, WheelPhase::Ended));
 
     // A trackpad burst locks subsequent Moved events to the first handler.
     // Those events arrive at Target rather than Capture and must all apply.
     let burst_step = 32. * 0.25 / width * s.view_span.get();
     for tick in 1..=3 {
-        assert!(dispatcher.dispatch(&mut tree, &wheel(-32, 0, WheelPhase::Moved)));
+        assert!(dispatcher.dispatch(&mut tree, &wheel(-32.0, 0.0, WheelPhase::Moved)));
         assert!(
             (s.view_start.get() - tick as f64 * burst_step).abs() < 1e-9,
             "Captured rightward wheel burst dropped or duplicated tick {tick}"
         );
     }
-    dispatcher.dispatch(&mut tree, &wheel(0, 0, WheelPhase::Ended));
+    dispatcher.dispatch(&mut tree, &wheel(0.0, 0.0, WheelPhase::Ended));
     for tick in 1..=3 {
-        assert!(dispatcher.dispatch(&mut tree, &wheel(32, 0, WheelPhase::Moved)));
+        assert!(dispatcher.dispatch(&mut tree, &wheel(32.0, 0.0, WheelPhase::Moved)));
         assert!(
             (s.view_start.get() - (3 - tick) as f64 * burst_step).abs() < 1e-9,
             "Captured leftward wheel burst dropped or duplicated tick {tick}"
         );
     }
-    dispatcher.dispatch(&mut tree, &wheel(0, 0, WheelPhase::Ended));
+    dispatcher.dispatch(&mut tree, &wheel(0.0, 0.0, WheelPhase::Ended));
 
     tree.root_mut().unwrap().update(&s.arrangement());
     tree.layout(scarlet_ui::LayoutConstraints::tight(1044., 420.));
     let timeline_start = s.view_start.get();
-    assert!(dispatcher.dispatch(&mut tree, &wheel(0, -1000, WheelPhase::Started)));
-    dispatcher.dispatch(&mut tree, &wheel(0, 0, WheelPhase::Ended));
+    assert!(dispatcher.dispatch(&mut tree, &wheel(0.0, -1000.0, WheelPhase::Started)));
+    dispatcher.dispatch(&mut tree, &wheel(0.0, 0.0, WheelPhase::Ended));
     let offset = arrangement_scroll_offset(tree.root().unwrap()).unwrap().1;
     assert!(
         offset > ROW,
@@ -1099,8 +1112,8 @@ fn text_input_guard_preserves_typing_without_triggering_global_shortcuts() {
         &mut tree,
         &Event::Mouse(MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x: 20,
-            y: 15,
+            x: 20.,
+            y: 15.,
             click_count: 1,
         }),
     );
@@ -1108,8 +1121,8 @@ fn text_input_guard_preserves_typing_without_triggering_global_shortcuts() {
         &mut tree,
         &Event::Mouse(MouseEvent::ButtonReleased {
             button: MouseButton::Left,
-            x: 20,
-            y: 15,
+            x: 20.,
+            y: 15.,
             click_count: 1,
         }),
     );
@@ -1151,7 +1164,7 @@ fn keyboard_input_fixture(
     scarlet_ui::EventDispatcher,
 ) {
     let value = state(9200, initial.to_owned());
-    let view = ui::ShortcutBoundary(ui::AnyView::new(
+    let view = ui::ShortcutBoundary(AnyView::new(
         ui::field(value.clone()).input_guard().frame(240., 30.),
     ));
     let mut tree = scarlet_ui::ElementTree::new();
@@ -1161,14 +1174,14 @@ fn keyboard_input_fixture(
     for event in [
         MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x: 20,
-            y: 15,
+            x: 20.,
+            y: 15.,
             click_count: 1,
         },
         MouseEvent::ButtonReleased {
             button: MouseButton::Left,
-            x: 20,
-            y: 15,
+            x: 20.,
+            y: 15.,
             click_count: 1,
         },
     ] {
@@ -1288,20 +1301,20 @@ fn shortcut_text_is_suppressed_across_save_dialog_rebuild() {
     tree.set_root(s.create_element());
     tree.layout(scarlet_ui::LayoutConstraints::tight(1280., 790.));
     let (origin, size) = find_canvas(tree.root().unwrap(), Point::ZERO).unwrap();
-    let x = (origin.x + size.width * 0.12).round() as i32;
-    let y = (origin.y + ROW * 0.5).round() as i32;
+    let x = (origin.x + size.width * 0.12).round();
+    let y = (origin.y + ROW * 0.5).round();
     let mut dispatcher = scarlet_ui::EventDispatcher::new();
     for event in [
         MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x,
-            y,
+            x: x as f32,
+            y: y as f32,
             click_count: 1,
         },
         MouseEvent::ButtonReleased {
             button: MouseButton::Left,
-            x,
-            y,
+            x: x as f32,
+            y: y as f32,
             click_count: 1,
         },
     ] {
@@ -1372,8 +1385,8 @@ fn fader_dispatcher_handles_mouse_keyboard_reset_and_cancel() {
         &mut tree,
         MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x: 46,
-            y: 54,
+            x: 46.,
+            y: 54.,
             click_count: 1,
         },
     );
@@ -1383,7 +1396,7 @@ fn fader_dispatcher_handles_mouse_keyboard_reset_and_cancel() {
     mouse(
         &mut dispatcher,
         &mut tree,
-        MouseEvent::Moved { x: 46, y: 6 },
+        MouseEvent::Moved { x: 46., y: 6. },
     );
     assert!((gain.get() - 10f32.powf(6. / 20.)).abs() < 0.00001);
     mouse(
@@ -1391,8 +1404,8 @@ fn fader_dispatcher_handles_mouse_keyboard_reset_and_cancel() {
         &mut tree,
         MouseEvent::ButtonReleased {
             button: MouseButton::Left,
-            x: 46,
-            y: 6,
+            x: 46.,
+            y: 6.,
             click_count: 1,
         },
     );
@@ -1428,8 +1441,8 @@ fn fader_dispatcher_handles_mouse_keyboard_reset_and_cancel() {
         &mut tree,
         MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x: 46,
-            y: 90,
+            x: 46.,
+            y: 90.,
             click_count: 2,
         },
     );
@@ -1439,8 +1452,8 @@ fn fader_dispatcher_handles_mouse_keyboard_reset_and_cancel() {
         &mut tree,
         MouseEvent::ButtonReleased {
             button: MouseButton::Left,
-            x: 46,
-            y: 90,
+            x: 46.,
+            y: 90.,
             click_count: 2,
         },
     );
@@ -1454,8 +1467,8 @@ fn fader_dispatcher_handles_mouse_keyboard_reset_and_cancel() {
         &mut tree,
         MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x: 46,
-            y: 90,
+            x: 46.,
+            y: 90.,
             click_count: 1,
         },
     );
@@ -1465,8 +1478,8 @@ fn fader_dispatcher_handles_mouse_keyboard_reset_and_cancel() {
         &mut tree,
         MouseEvent::ButtonCancelled {
             button: MouseButton::Left,
-            x: 46,
-            y: 90,
+            x: 46.,
+            y: 90.,
         },
     );
     assert_eq!(
@@ -1850,21 +1863,24 @@ fn mixer_knob_and_fader_axes_align_and_pan_gestures_are_undoable() {
         faders.iter().all(|f| (f.0.y - faders[0].0.y).abs() < 0.01),
         "Channel and master faders must align vertically"
     );
-    let x = (knobs[0].0.x + knobs[0].1.width * 0.5).round() as i32;
-    let y = (knobs[0].0.y + knobs[0].1.height * 0.5).round() as i32;
+    let x = (knobs[0].0.x + knobs[0].1.width * 0.5).round();
+    let y = (knobs[0].0.y + knobs[0].1.height * 0.5).round();
     let mut dispatcher = scarlet_ui::EventDispatcher::new();
     for event in [
         MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x,
-            y,
+            x: x as f32,
+            y: y as f32,
             click_count: 1,
         },
-        MouseEvent::Moved { x, y: y - 12 },
+        MouseEvent::Moved {
+            x: x as f32,
+            y: y - 12.,
+        },
         MouseEvent::ButtonReleased {
             button: MouseButton::Left,
-            x,
-            y: y - 12,
+            x: x as f32,
+            y: y - 12.,
             click_count: 1,
         },
     ] {
@@ -1882,15 +1898,18 @@ fn mixer_knob_and_fader_axes_align_and_pan_gestures_are_undoable() {
     for event in [
         MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x,
-            y,
+            x: x as f32,
+            y: y as f32,
             click_count: 1,
         },
-        MouseEvent::Moved { x, y: y - 24 },
+        MouseEvent::Moved {
+            x: x as f32,
+            y: y - 24.,
+        },
         MouseEvent::ButtonCancelled {
             button: MouseButton::Left,
-            x,
-            y: y - 24,
+            x: x as f32,
+            y: y - 24.,
         },
     ] {
         assert!(dispatcher.dispatch(&mut tree, &Event::Mouse(event)));
@@ -2166,20 +2185,26 @@ fn all_gain_entry_points_synchronize_and_group_each_gesture_for_undo() {
             );
             let (origin, size) = bounds[0];
             let geometry = crate::fader::Geometry::new(size);
-            let x = (origin.x + geometry.axis).round() as i32;
-            let first_y = (origin.y + geometry.y(0.3)).round() as i32;
+            let x = (origin.x + geometry.axis).round();
+            let first_y = (origin.y + geometry.y(0.3)).round();
             assert!(dispatcher.dispatch(
                 &mut tree,
                 &Event::Mouse(MouseEvent::ButtonPressed {
                     button: MouseButton::Left,
-                    x,
+                    x: x as f32,
                     y: first_y,
                     click_count: 1
                 })
             ));
             for fraction in [0.5, 0.85] {
-                let y = (origin.y + geometry.y(fraction)).round() as i32;
-                assert!(dispatcher.dispatch(&mut tree, &Event::Mouse(MouseEvent::Moved { x, y })));
+                let y = (origin.y + geometry.y(fraction)).round();
+                assert!(dispatcher.dispatch(
+                    &mut tree,
+                    &Event::Mouse(MouseEvent::Moved {
+                        x: x as f32,
+                        y: y as f32
+                    })
+                ));
                 expected_position =
                     (geometry.bottom - (y as f32 - origin.y)) / (geometry.bottom - geometry.top);
                 assert!(
@@ -2190,32 +2215,38 @@ fn all_gain_entry_points_synchronize_and_group_each_gesture_for_undo() {
                 );
                 assert_gain_controls_coherent(&s);
             }
-            let y = (origin.y + geometry.y(0.85)).round() as i32;
+            let y = (origin.y + geometry.y(0.85)).round();
             dispatcher.dispatch(
                 &mut tree,
                 &Event::Mouse(MouseEvent::ButtonReleased {
                     button: MouseButton::Left,
-                    x,
-                    y,
+                    x: x as f32,
+                    y: y as f32,
                     click_count: 1,
                 }),
             );
         } else {
             let slider = gain_slider(&tree);
-            let y = (slider.origin.y + slider.size.height * 0.5).round() as i32;
-            let start_x = (slider.origin.x + slider.size.width * 0.3).round() as i32;
+            let y = (slider.origin.y + slider.size.height * 0.5).round();
+            let start_x = (slider.origin.x + slider.size.width * 0.3).round();
             assert!(dispatcher.dispatch(
                 &mut tree,
                 &Event::Mouse(MouseEvent::ButtonPressed {
                     button: MouseButton::Left,
                     x: start_x,
-                    y,
+                    y: y as f32,
                     click_count: 1
                 })
             ));
             for fraction in [0.5, 0.85] {
-                let x = (slider.origin.x + slider.size.width * fraction).round() as i32;
-                assert!(dispatcher.dispatch(&mut tree, &Event::Mouse(MouseEvent::Moved { x, y })));
+                let x = (slider.origin.x + slider.size.width * fraction).round();
+                assert!(dispatcher.dispatch(
+                    &mut tree,
+                    &Event::Mouse(MouseEvent::Moved {
+                        x: x as f32,
+                        y: y as f32
+                    })
+                ));
                 expected_position = tree
                     .find_element(slider.id)
                     .unwrap()
@@ -2232,13 +2263,13 @@ fn all_gain_entry_points_synchronize_and_group_each_gesture_for_undo() {
                 );
                 assert_gain_controls_coherent(&s);
             }
-            let x = (slider.origin.x + slider.size.width * 0.85).round() as i32;
+            let x = (slider.origin.x + slider.size.width * 0.85).round();
             dispatcher.dispatch(
                 &mut tree,
                 &Event::Mouse(MouseEvent::ButtonReleased {
                     button: MouseButton::Left,
-                    x,
-                    y,
+                    x: x as f32,
+                    y: y as f32,
                     click_count: 1,
                 }),
             );
@@ -2776,8 +2807,8 @@ fn complete_mixer_paints_unequal_stereo_track_and_master_bars_and_hover_values()
         dispatcher.dispatch(
             &mut tree,
             &Event::Mouse(MouseEvent::Moved {
-                x: (origin.x + size.width * 0.5) as i32,
-                y: (origin.y + size.height * 0.5) as i32,
+                x: (origin.x + size.width * 0.5) as f32,
+                y: (origin.y + size.height * 0.5) as f32,
             }),
         );
         let expected_detail = if index < 2 {
@@ -3757,14 +3788,14 @@ fn bpm_field_next_to_counter_accepts_enter_without_global_shortcuts() {
     for event in [
         MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x: (origin.x + 20.) as i32,
-            y: (origin.y + 10.) as i32,
+            x: (origin.x + 20.) as f32,
+            y: (origin.y + 10.) as f32,
             click_count: 1,
         },
         MouseEvent::ButtonReleased {
             button: MouseButton::Left,
-            x: (origin.x + 20.) as i32,
-            y: (origin.y + 10.) as i32,
+            x: (origin.x + 20.) as f32,
+            y: (origin.y + 10.) as f32,
             click_count: 1,
         },
     ] {
@@ -3811,21 +3842,27 @@ fn master_pointer_drag_updates_thumb_state_until_release_and_groups_history() {
     );
     let (origin, size) = *faders.last().unwrap();
     let geometry = fader::Geometry::new(size);
-    let x = (origin.x + geometry.axis).round() as i32;
+    let x = (origin.x + geometry.axis).round();
     let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    let y = (origin.y + geometry.y(0.25)).round() as i32;
+    let y = (origin.y + geometry.y(0.25)).round();
     assert!(dispatcher.dispatch(
         &mut tree,
         &Event::Mouse(MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x,
-            y,
+            x: x as f32,
+            y: y as f32,
             click_count: 1
         })
     ));
     for fraction in [0.35, 0.7, 0.5] {
-        let y = (origin.y + geometry.y(fraction)).round() as i32;
-        assert!(dispatcher.dispatch(&mut tree, &Event::Mouse(MouseEvent::Moved { x, y })));
+        let y = (origin.y + geometry.y(fraction)).round();
+        assert!(dispatcher.dispatch(
+            &mut tree,
+            &Event::Mouse(MouseEvent::Moved {
+                x: x as f32,
+                y: y as f32
+            })
+        ));
         assert!(s.master_dragging.get());
         let expected = fader::gain_at(y as f32 - origin.y, size.height);
         assert!(
@@ -3839,8 +3876,8 @@ fn master_pointer_drag_updates_thumb_state_until_release_and_groups_history() {
         &mut tree,
         &Event::Mouse(MouseEvent::ButtonReleased {
             button: MouseButton::Left,
-            x,
-            y,
+            x: x as f32,
+            y: y as f32,
             click_count: 1
         })
     ));
@@ -4040,8 +4077,8 @@ fn gain_scale_clicks_set_exact_track_and_master_values_without_touching_neighbor
             );
             let (origin, size) = bounds[target];
             let g = fader::Geometry::new(size);
-            let x = (origin.x + g.gain_label - 5.).round() as i32;
-            let y = (origin.y + g.y(fader::gain_fraction(db))).round() as i32;
+            let x = (origin.x + g.gain_label - 5.).round();
+            let y = (origin.y + g.y(fader::gain_fraction(db))).round();
             let expected = if db == -100. {
                 0.
             } else {
@@ -4051,15 +4088,18 @@ fn gain_scale_clicks_set_exact_track_and_master_values_without_touching_neighbor
             for event in [
                 MouseEvent::ButtonPressed {
                     button: MouseButton::Left,
-                    x,
-                    y,
+                    x: x as f32,
+                    y: y as f32,
                     click_count: 1,
                 },
-                MouseEvent::Moved { x: x + 2, y: y - 2 },
+                MouseEvent::Moved {
+                    x: x + 2.,
+                    y: y - 2.,
+                },
                 MouseEvent::ButtonReleased {
                     button: MouseButton::Left,
-                    x: x + 2,
-                    y: y - 2,
+                    x: x + 2.,
+                    y: y - 2.,
                     click_count: 1,
                 },
             ] {
@@ -4128,14 +4168,14 @@ fn gain_scale_targets_ignore_meter_and_gaps_and_cancel_restores_gain() {
         for e in [
             MouseEvent::ButtonPressed {
                 button: MouseButton::Left,
-                x: x as i32,
-                y: y as i32,
+                x: x as f32,
+                y: y as f32,
                 click_count: 1,
             },
             MouseEvent::ButtonReleased {
                 button: MouseButton::Left,
-                x: x as i32,
-                y: y as i32,
+                x: x as f32,
+                y: y as f32,
                 click_count: 1,
             },
         ] {
@@ -4145,13 +4185,13 @@ fn gain_scale_targets_ignore_meter_and_gaps_and_cancel_restores_gain() {
         assert!(!dragging.get());
     }
     let x = g.gain_label as i32;
-    let y = g.y(fader::gain_fraction(-6.)).round() as i32;
+    let y = g.y(fader::gain_fraction(-6.)).round();
     assert!(dispatcher.dispatch(
         &mut tree,
         &Event::Mouse(MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x,
-            y,
+            x: x as f32,
+            y: y as f32,
             click_count: 1
         })
     ));
@@ -4160,8 +4200,8 @@ fn gain_scale_targets_ignore_meter_and_gaps_and_cancel_restores_gain() {
         &mut tree,
         &Event::Mouse(MouseEvent::ButtonCancelled {
             button: MouseButton::Left,
-            x,
-            y
+            x: x as f32,
+            y: y as f32
         })
     ));
     assert_eq!(gain.get(), 0.8);
@@ -4196,15 +4236,15 @@ fn dispatch_mouse(
     let e = if pressed {
         MouseEvent::ButtonPressed {
             button,
-            x: p.x as i32,
-            y: p.y as i32,
+            x: p.x as f32,
+            y: p.y as f32,
             click_count: 1,
         }
     } else {
         MouseEvent::ButtonReleased {
             button,
-            x: p.x as i32,
-            y: p.y as i32,
+            x: p.x as f32,
+            y: p.y as f32,
             click_count: 1,
         }
     };
@@ -4265,8 +4305,8 @@ fn track_menu_escape_outside_cancel_control_click_and_shortcuts_preserve_roles()
     let p = context_point(&tree, Some(1));
     let event = Event::Mouse(MouseEvent::ButtonPressed {
         button: MouseButton::Left,
-        x: p.x as i32,
-        y: p.y as i32,
+        x: p.x as f32,
+        y: p.y as f32,
         click_count: 1,
     });
     assert!(s.track_context_event(tree.root().unwrap(), &event, true));
@@ -4282,8 +4322,8 @@ fn track_menu_escape_outside_cancel_control_click_and_shortcuts_preserve_roles()
     assert!(s.track_menu.get().is_none());
     let wave = Event::Mouse(MouseEvent::ButtonPressed {
         button: MouseButton::Left,
-        x: 400,
-        y: p.y as i32,
+        x: 400.,
+        y: p.y as f32,
         click_count: 1,
     });
     assert!(
@@ -4296,14 +4336,14 @@ fn track_menu_escape_outside_cancel_control_click_and_shortcuts_preserve_roles()
         let event = if cancel {
             MouseEvent::ButtonCancelled {
                 button: MouseButton::Right,
-                x: 900,
-                y: 50,
+                x: 900.,
+                y: 50.,
             }
         } else {
             MouseEvent::ButtonPressed {
                 button: MouseButton::Left,
-                x: 900,
-                y: 50,
+                x: 900.,
+                y: 50.,
                 click_count: 1,
             }
         };
@@ -4409,7 +4449,13 @@ fn ruler_capture_follows_drag_without_rebuilding_waveforms_and_clamps_and_cancel
         (-200, 0.2),
         (2000, 1.),
     ] {
-        assert!(dispatcher.dispatch(&mut tree, &Event::Mouse(MouseEvent::Moved { x, y: 1000 })));
+        assert!(dispatcher.dispatch(
+            &mut tree,
+            &Event::Mouse(MouseEvent::Moved {
+                x: x as f32,
+                y: 1000.
+            })
+        ));
         assert!((s.playhead.get() - expected).abs() < 1e-6);
         assert!(Arc::ptr_eq(&mesh, &s.model.borrow().channels[0].mesh));
         assert!(Arc::ptr_eq(
@@ -4423,8 +4469,8 @@ fn ruler_capture_follows_drag_without_rebuilding_waveforms_and_clamps_and_cancel
         &mut tree,
         &Event::Mouse(MouseEvent::ButtonCancelled {
             button: MouseButton::Left,
-            x: 2000,
-            y: 1000
+            x: 2000.,
+            y: 1000.
         })
     ));
     assert!((s.playhead.get() - 0.4).abs() < 1e-6);
@@ -4443,8 +4489,8 @@ fn ruler_capture_follows_drag_without_rebuilding_waveforms_and_clamps_and_cancel
     s.ruler_event(
         &Event::Mouse(MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x: 1000,
-            y: 15,
+            x: 1000.,
+            y: 15.,
             click_count: 1,
         }),
         0.,
@@ -4483,15 +4529,15 @@ fn playing_ruler_drag_keeps_stream_alive_and_seeks_once_on_release() {
     assert!(dispatcher.dispatch(
         &mut tree,
         &Event::Mouse(MouseEvent::Moved {
-            x: HEADER as i32 + 600,
-            y: 400
+            x: HEADER + 600.,
+            y: 400.
         })
     ));
     let preview = s.playhead.get();
     s.model.borrow().audio.as_ref().unwrap().render(800);
     s.last_playhead
         .set(Instant::now() - Duration::from_millis(40));
-    s.on_idle();
+    s.tick();
     assert!((original.position.load(Ordering::Relaxed) as f64 / 8000. - 0.5).abs() < 1e-6);
     assert_eq!(s.playhead.get(), preview);
     assert!(Arc::ptr_eq(&mesh, &s.model.borrow().channels[0].mesh));
@@ -4521,8 +4567,8 @@ fn cancelling_playing_ruler_drag_preserves_current_audio_position_and_eof_can_se
     let original = s.model.borrow().audio.as_ref().unwrap().controls.clone();
     let press = Event::Mouse(MouseEvent::ButtonPressed {
         button: MouseButton::Left,
-        x: 300,
-        y: 15,
+        x: 300.,
+        y: 15.,
         click_count: 1,
     });
     assert!(s.ruler_event(&press, 0., 1., 800.));
@@ -4538,13 +4584,13 @@ fn cancelling_playing_ruler_drag_preserves_current_audio_position_and_eof_can_se
     assert!(!original.playing.load(Ordering::Relaxed));
     s.last_playhead
         .set(Instant::now() - Duration::from_millis(40));
-    s.on_idle();
+    s.tick();
     assert!(s.model.borrow().audio.is_some());
     assert!(s.ruler_event(
         &Event::Mouse(MouseEvent::ButtonReleased {
             button: MouseButton::Left,
-            x: 400,
-            y: 15,
+            x: 400.,
+            y: 15.,
             click_count: 1
         }),
         0.,
@@ -4571,10 +4617,10 @@ fn manual_timeline_scroll_suspends_follow_until_transport_restarts() {
     assert!(dispatcher.dispatch(
         &mut tree,
         &Event::Mouse(MouseEvent::Wheel {
-            delta_x: -120,
-            delta_y: 0,
-            x: 310,
-            y: 72,
+            delta_x: -120.,
+            delta_y: 0.,
+            x: 310.,
+            y: 72.,
             phase: WheelPhase::Started,
             source: ScrollSource::Trackpad,
         })
@@ -4762,14 +4808,14 @@ fn meter_field_enter_updates_counter_ruler_and_history_without_retiming_audio() 
     for e in [
         MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x: (origin.x + 10.) as i32,
-            y: (origin.y + 10.) as i32,
+            x: (origin.x + 10.) as f32,
+            y: (origin.y + 10.) as f32,
             click_count: 1,
         },
         MouseEvent::ButtonReleased {
             button: MouseButton::Left,
-            x: (origin.x + 10.) as i32,
-            y: (origin.y + 10.) as i32,
+            x: (origin.x + 10.) as f32,
+            y: (origin.y + 10.) as f32,
             click_count: 1,
         },
     ] {
@@ -5137,13 +5183,19 @@ fn musical_snap_applies_to_ruler_split_and_move_and_edge_trims_with_undo() {
         assert_eq!(s.snap_grid_for(&s.model.borrow().project).caption, "1/16");
         let before = s.model.borrow().project.clone();
         assert!(s.timeline_event(0, &press(x)));
-        assert!(s.timeline_event(0, &Event::Mouse(MouseEvent::Moved { x: moved, y: 40 })));
+        assert!(s.timeline_event(
+            0,
+            &Event::Mouse(MouseEvent::Moved {
+                x: moved as f32,
+                y: 40.
+            })
+        ));
         assert!(s.timeline_event(
             0,
             &Event::Mouse(MouseEvent::ButtonReleased {
                 button: MouseButton::Left,
-                x: moved,
-                y: 40,
+                x: moved as f32,
+                y: 40.,
                 click_count: 1
             })
         ));
@@ -6253,17 +6305,29 @@ fn native_send_knob_cancel_restores_value_without_history_or_stopping_audio() {
     let x = (origin.x + size.width / 2.) as i32;
     let y = (origin.y + size.height / 2.) as i32;
     let mut dispatcher = scarlet_ui::EventDispatcher::new();
-    dispatcher.dispatch(&mut tree, &Event::Mouse(MouseEvent::Moved { x, y }));
+    dispatcher.dispatch(
+        &mut tree,
+        &Event::Mouse(MouseEvent::Moved {
+            x: x as f32,
+            y: y as f32,
+        }),
+    );
     dispatcher.dispatch(
         &mut tree,
         &Event::Mouse(MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x,
-            y,
+            x: x as f32,
+            y: y as f32,
             click_count: 1,
         }),
     );
-    dispatcher.dispatch(&mut tree, &Event::Mouse(MouseEvent::Moved { x, y: y - 30 }));
+    dispatcher.dispatch(
+        &mut tree,
+        &Event::Mouse(MouseEvent::Moved {
+            x: x as f32,
+            y: (y - 30) as f32,
+        }),
+    );
     assert_ne!(
         s.model.borrow().project.tracks[0].routing.sends[0].gain,
         0.25
@@ -6701,7 +6765,7 @@ fn editor_session_survives_stop_seek_resume_and_eof_without_replacing_engine() {
     app.model.borrow().audio.as_ref().unwrap().render(8000);
     app.last_playhead
         .set(Instant::now() - Duration::from_millis(40));
-    app.on_idle();
+    app.tick();
     assert_retained(&app);
     app.seek(0.2);
     app.play();
@@ -6885,8 +6949,8 @@ fn lower_tabs_and_double_click_keep_selection_and_transport() {
         0,
         &Event::Mouse(MouseEvent::ButtonPressed {
             button: MouseButton::Left,
-            x: 100,
-            y: 40,
+            x: 100.,
+            y: 40.,
             click_count: 2,
         }),
     );
@@ -6955,13 +7019,19 @@ fn arrangement_edge_trim_preserves_reversed_mapping_and_fades() {
                 .as_ref()
                 .is_some_and(|d| d.mode == side)
         );
-        s.timeline_event(0, &Event::Mouse(MouseEvent::Moved { x: moved, y: 40 }));
+        s.timeline_event(
+            0,
+            &Event::Mouse(MouseEvent::Moved {
+                x: moved as f32,
+                y: 40.,
+            }),
+        );
         s.timeline_event(
             0,
             &Event::Mouse(MouseEvent::ButtonReleased {
                 button: MouseButton::Left,
-                x: moved,
-                y: 40,
+                x: moved as f32,
+                y: 40.,
                 click_count: 1,
             }),
         );
