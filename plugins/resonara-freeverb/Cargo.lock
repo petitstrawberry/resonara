@@ -599,8 +599,6 @@ dependencies = [
 name = "resonara-freeverb-editor"
 version = "0.2.0"
 dependencies = [
- "core_maths",
- "libm",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",

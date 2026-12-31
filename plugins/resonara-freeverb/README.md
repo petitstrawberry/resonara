@@ -9,10 +9,13 @@ ScarletUI editor. Package/file name: `resonara-freeverb`; display name:
 Choose an empty Insert → **Resonara Freeverb**, then open that slot’s editor.
 Five knobs and numeric fields control Wet, Dry, Room size, Damping and Width.
 Values use 0.01 increments and exactly two decimal places (`0.20`, `0.25`, `1.00`).
-Drag vertically or use arrows; Shift+arrow uses the finer 0.01 step, versus the
-normal 0.02 step. Home/double-click restores the opening value.
+Drag vertically or use the arrow keys; Shift makes a drag finer and an arrow key
+step 0.01 instead of 0.02. Home and End go to the ends of the range, a
+double-click restores the opening value and Escape cancels a drag.
 
-The preset selector offers Default / Room / Hall / Aux send / Custom.
+The preset selector offers Default / Room / Hall / Aux send. None is selected
+while the values are those of no preset.
+On macOS the editor follows the light or dark appearance of the host window.
 Knob, field and preset edits take effect immediately through CLAP parameter
 output events. The host persists state and groups Undo; there is no Apply/Cancel
 popup. Aux send sets Wet=1 / Dry=0. Each insert owns its own editor.
@@ -118,7 +121,8 @@ These outputs are distinct from Scarlet ELF binaries.
 DSP tests compare every sample with the original implementation at 8, 44.1,
 48 and 96 kHz. CLAP lifecycle, events, reset/tail, in-place audio, partial and
 corrupt state, capacity, allocation-free processing and ABI/loader checks are
-covered. Editor tests cover rounding/padding, presets and knob gestures. CLAP tests cover
+covered. Editor tests drive the embedded editor with input events: presets, knob gestures,
+number fields, values from the host and the color schemes. CLAP tests cover
 GUI negotiation, instance isolation, output-event backpressure and allocation-free
 active parameter flushes. `clap_editor_smoke` opens two instances through the
 host's generic CLAP interface for manual GUI verification.
