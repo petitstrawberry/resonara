@@ -301,8 +301,8 @@ impl Daw {
                     target,
                     &t.name,
                     c,
-                    t.mute,
-                    Some(t.solo),
+                    self.is_on(t, resonara_core::AutomationTarget::Mute),
+                    Some(self.is_on(t, resonara_core::AutomationTarget::Solo)),
                 ),
                 self.strip_title(
                     format!("{:02} {}", index + 1, theme::elide(&t.name, 9)),

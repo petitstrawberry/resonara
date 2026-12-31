@@ -336,6 +336,8 @@ impl Daw {
             }
             .spacing(5.),
         );
+        let muted = self.is_on(t, resonara_core::AutomationTarget::Mute);
+        let soloed = self.is_on(t, resonara_core::AutomationTarget::Solo);
         let mut rows: Vec<Box<dyn View>> = vec![
             Box::new(
                 row! {
@@ -348,13 +350,13 @@ impl Daw {
             ),
             Box::new(
                 row! {
-                    lit::lit_text("M", t.mute, SystemColor::Orange, move || {
+                    lit::lit_text("M", muted, SystemColor::Orange, move || {
                         mute.mix(index, None, None, Some(false))
                     })
                     .frame(26., 22.)
                     .help("Mute · M")
                     .accessibility_label(format!("Mute {}", t.name)),
-                    lit::lit_text("S", t.solo, SystemColor::Yellow, move || {
+                    lit::lit_text("S", soloed, SystemColor::Yellow, move || {
                         solo.mix(index, None, None, Some(true))
                     })
                     .frame(26., 22.)

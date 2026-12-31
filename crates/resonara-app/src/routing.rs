@@ -157,6 +157,7 @@ impl Daw {
                             gain: 0.25,
                             pre_fader: false,
                             enabled: true,
+                            automation: Default::default(),
                         });
                     }
                 }
@@ -277,6 +278,7 @@ impl Daw {
                 gain: 0.25,
                 pre_fader: false,
                 enabled: true,
+                automation: Default::default(),
             });
             Ok(())
         });
@@ -288,6 +290,7 @@ impl Daw {
                 bypass: false,
                 sidechain: None,
                 automation: Default::default(),
+                bypass_automation: Default::default(),
             });
             Ok(())
         });
@@ -312,7 +315,39 @@ impl Daw {
         });
         self.follow_automated_insert(target, from, Some(to));
     }
+    /// Whether automation sets a control of a channel. Tells so.
+    fn channel_automated(
+        &self,
+        target: RoutingTarget,
+        automated: resonara_core::AutomationTarget,
+    ) -> bool {
+        matches!(target, RoutingTarget::Track(track) if self.automated(track, automated))
+    }
+    pub(super) fn send_target(&self, target: RoutingTarget, index: usize) -> Option<BusId> {
+        let m = self.model.borrow();
+        Some(target.get(&m.project)?.sends.get(index)?.target)
+    }
+    /// Keep the shown automation with a send that went to another bus.
+    pub(super) fn follow_automated_send(&self, target: RoutingTarget, index: usize, from: BusId) {
+        use resonara_core::AutomationTarget::{SendLevel, SendMute};
+        let (RoutingTarget::Track(track), Some(to)) = (target, self.send_target(target, index))
+        else {
+            return;
+        };
+        if let Some(channel) = self.model.borrow().channels.get(track) {
+            match channel.automation.get() {
+                SendLevel(bus) if bus == from => channel.automation.set(SendLevel(to)),
+                SendMute(bus) if bus == from => channel.automation.set(SendMute(to)),
+                _ => return,
+            }
+        }
+        self.refresh(true);
+    }
     pub(super) fn toggle_insert(&self, target: RoutingTarget, index: usize) {
+        let bypass = resonara_core::AutomationTarget::Bypass { insert: index };
+        if self.channel_automated(target, bypass) {
+            return;
+        }
         self.routing_edit(target, "Bypass insert", |routing| {
             let insert = routing
                 .inserts
@@ -420,6 +455,11 @@ impl Daw {
         if !value.is_finite() || self.busy() {
             return;
         }
+        if let Some(bus) = self.send_target(target, index)
+            && self.channel_automated(target, resonara_core::AutomationTarget::SendLevel(bus))
+        {
+            return;
+        }
         let value = value.clamp(0., 2.);
         let mut m = self.model.borrow_mut();
         let Some(previous) = target
@@ -455,6 +495,12 @@ impl Daw {
         self.changed();
     }
     pub(super) fn edit_send(&self, target: RoutingTarget, index: usize, action: SendEdit) {
+        if matches!(action, SendEdit::Enable)
+            && let Some(bus) = self.send_target(target, index)
+            && self.channel_automated(target, resonara_core::AutomationTarget::SendMute(bus))
+        {
+            return;
+        }
         self.routing_edit(target, "Edit send", |routing| {
             let send = routing
                 .sends

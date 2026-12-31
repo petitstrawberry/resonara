@@ -25,6 +25,7 @@ fn unit(id: &str) -> Insert {
         bypass: false,
         sidechain: None,
         automation: Default::default(),
+        bypass_automation: Default::default(),
     }
 }
 /// One frame of sound at `AT`.
@@ -136,6 +137,7 @@ fn paths_arrive_together_whatever_they_pass() {
         gain: 1.,
         pre_fader: false,
         enabled: true,
+        automation: Default::default(),
     });
     assert_eq!(latency(&mix), late * 2);
     let (at, sum) = loudest(&export(&mix, "mix"));

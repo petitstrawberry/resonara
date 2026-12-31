@@ -201,6 +201,7 @@ mod tests {
             bypass: false,
             sidechain: None,
             automation: Default::default(),
+            bypass_automation: Default::default(),
         });
         playback.update(&project).unwrap();
         renderer.apply_pending();

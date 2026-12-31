@@ -30,6 +30,7 @@ fn insert(kind: InsertKind) -> Insert {
         bypass: false,
         sidechain: None,
         automation: Default::default(),
+        bypass_automation: Default::default(),
     }
 }
 fn send(target: BusId, gain: f32, pre_fader: bool) -> Send {
@@ -38,6 +39,7 @@ fn send(target: BusId, gain: f32, pre_fader: bool) -> Send {
         gain,
         pre_fader,
         enabled: true,
+        automation: Default::default(),
     }
 }
 fn render(p: &Project, frames: usize) -> Vec<f32> {
@@ -79,6 +81,7 @@ fn inserts_are_persistent_ordered_and_bypassed_without_dsp_state() {
             bypass: true,
             sidechain: None,
             automation: Default::default(),
+            bypass_automation: Default::default(),
         },
     ];
     let graph = p.routing_graph().unwrap();
@@ -492,6 +495,7 @@ fn bypassed_parameters_and_bus_mixer_values_still_validate() {
             bypass: true,
             sidechain: None,
             automation: Default::default(),
+            bypass_automation: Default::default(),
         }];
         assert!(p.validate_routing().is_err());
     }
@@ -523,12 +527,14 @@ fn routing_roundtrip_legacy_defaults_and_export_use_identical_audio() {
         gain: 0.25,
         pre_fader: true,
         enabled: false,
+        automation: Default::default(),
     });
     p.tracks[0].routing.inserts.push(Insert {
         kind: InsertKind::Gain { gain: 100. },
         bypass: true,
         sidechain: None,
         automation: Default::default(),
+        bypass_automation: Default::default(),
     });
     p.bus_mut(id)
         .unwrap()
@@ -631,6 +637,7 @@ fn saved_routing_size_is_bounded_even_when_inserts_are_bypassed() {
             bypass: true,
             sidechain: None,
             automation: Default::default(),
+            bypass_automation: Default::default(),
         };
         graph::GraphLimits::default().max_nodes
     ];

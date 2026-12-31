@@ -99,6 +99,7 @@ fn main() -> Result<()> {
         bypass: false,
         sidechain: None,
         automation: Default::default(),
+        bypass_automation: Default::default(),
     });
     let flat = render(&project)?;
     project.tracks[0].routing.inserts[0].kind = InsertKind::Clap { plugin: boosted };

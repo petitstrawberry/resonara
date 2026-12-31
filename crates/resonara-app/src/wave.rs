@@ -407,7 +407,11 @@ pub(crate) fn vertices(
         }
     }
     rect(0., h - 1., width, 1., colors.grid);
-    let mute = track.mute;
+    // Automation can let the track be heard all the same.
+    let mute = track.mute
+        && track
+            .automation(resonara_core::AutomationTarget::Mute)
+            .is_none();
     for (ci, c) in track.clips.iter().enumerate() {
         let Some(projection) = project_clip(c, width, offset, span, rate) else {
             continue;

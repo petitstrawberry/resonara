@@ -613,6 +613,7 @@ fn live_graph_swap_and_retirement_neither_allocate_nor_deallocate_in_callback() 
             bypass: false,
             sidechain: None,
             automation: Default::default(),
+            bypass_automation: Default::default(),
         }];
         playback.update(&p).unwrap();
         ALLOCS.with(|count| count.set(0));
@@ -638,6 +639,7 @@ fn persistent_routing_bus_controls_and_sends_do_not_allocate_in_callbacks() {
         bypass: false,
         sidechain: None,
         automation: Default::default(),
+        bypass_automation: Default::default(),
     }];
     p.tracks[0].routing.sends = vec![
         Send {
@@ -645,18 +647,21 @@ fn persistent_routing_bus_controls_and_sends_do_not_allocate_in_callbacks() {
             gain: 0.5,
             pre_fader: true,
             enabled: true,
+            automation: Default::default(),
         },
         Send {
             target: b,
             gain: 0.25,
             pre_fader: false,
             enabled: true,
+            automation: Default::default(),
         },
         Send {
             target: b,
             gain: 10.,
             pre_fader: false,
             enabled: false,
+            automation: Default::default(),
         },
     ];
     p.bus_mut(a).unwrap().routing.inserts = vec![Insert {
@@ -664,6 +669,7 @@ fn persistent_routing_bus_controls_and_sends_do_not_allocate_in_callbacks() {
         bypass: false,
         sidechain: None,
         automation: Default::default(),
+        bypass_automation: Default::default(),
     }];
     p.bus_mut(a).unwrap().routing.output = Destination::Bus(b);
     p.bus_mut(a).unwrap().routing.sends.push(Send {
@@ -671,6 +677,7 @@ fn persistent_routing_bus_controls_and_sends_do_not_allocate_in_callbacks() {
         gain: 0.25,
         pre_fader: true,
         enabled: true,
+        automation: Default::default(),
     });
     let mut e = Engine::try_new(&p, Arc::new(Controls::new(&p)), p.sample_rate, 0).unwrap();
     let mut out = [0.; 514];

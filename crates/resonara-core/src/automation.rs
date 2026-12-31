@@ -1,5 +1,7 @@
 //! Values of a channel that change along the arrangement.
-use crate::{ClapInsert, Insert, InsertKind, Project, Result, Track, fader};
+use crate::{
+    BusId, ClapInsert, Insert, InsertKind, Project, Result, Send, Track, fader, graph::BlockMixer,
+};
 use resonara_clap::{MAX_PARAMETER_EVENTS, ParameterEvent};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -12,6 +14,19 @@ const STRIDE: usize = 32;
 pub enum AutomationTarget {
     Volume,
     Pan,
+    /// 1 while the track is muted, otherwise 0.
+    Mute,
+    /// 1 while the track is soloed, otherwise 0.
+    Solo,
+    /// The level of the send to a bus. Its curve is part of the send.
+    SendLevel(BusId),
+    /// 1 while the send to a bus is off, otherwise 0.
+    SendMute(BusId),
+    /// 1 while one of the inserts is bypassed, otherwise 0. Its curve is part of
+    /// the insert.
+    Bypass {
+        insert: usize,
+    },
     /// A parameter of the plug-in in one of the inserts. Its curve is part of
     /// the insert, never of `Track::automation`.
     Parameter {
@@ -38,6 +53,12 @@ impl Scale {
         min: -1.,
         max: 1.,
         stepped: false,
+    };
+    /// Off at 0 and on at 1.
+    pub const SWITCH: Self = Self::Even {
+        min: 0.,
+        max: 1.,
+        stepped: true,
     };
     pub fn height(self, value: f32) -> f32 {
         match self {
@@ -70,7 +91,8 @@ impl Scale {
 pub struct AutomationPoint {
     /// Project frame.
     pub at: u64,
-    /// A linear gain, a pan from -1 to 1, or the value of a parameter.
+    /// A linear gain, a pan from -1 to 1, a switch as 0 or 1, or the value of a
+    /// parameter.
     pub value: f32,
 }
 
@@ -105,6 +127,9 @@ impl Curve {
     /// Whether the curve sets the value during playback.
     pub fn is_active(&self) -> bool {
         self.enabled && !self.points.is_empty()
+    }
+    pub(crate) fn is_unused(&self) -> bool {
+        *self == Self::default()
     }
     fn validate(&self, valid: impl Fn(f32) -> bool) -> Result<()> {
         if self.points.len() > MAX_POINTS
@@ -159,8 +184,27 @@ impl Insert {
     pub(crate) fn validate_automation(&self) -> Result<()> {
         self.automation
             .values()
-            .try_for_each(|curve| curve.validate(f32::is_finite))
+            .try_for_each(|curve| curve.validate(f32::is_finite))?;
+        self.bypass_automation.validate(is_switch)
     }
+    /// Whether the insert stays bypassed for the whole arrangement.
+    pub(crate) fn is_always_bypassed(&self) -> bool {
+        self.bypass && !self.bypass_automation.is_active()
+    }
+}
+
+impl Send {
+    pub(crate) fn validate_automation(&self) -> Result<()> {
+        self.automation.level.validate(is_gain)?;
+        self.automation.mute.validate(is_switch)
+    }
+}
+
+fn is_gain(value: f32) -> bool {
+    (0.0..=2.0).contains(&value)
+}
+fn is_switch(value: f32) -> bool {
+    value == 0. || value == 1.
 }
 
 impl Track {
@@ -168,10 +212,24 @@ impl Track {
         match target {
             AutomationTarget::Volume => Some(Scale::Fader),
             AutomationTarget::Pan => Some(Scale::PAN),
+            AutomationTarget::Mute | AutomationTarget::Solo => Some(Scale::SWITCH),
+            AutomationTarget::SendLevel(bus) => self.send(bus).map(|_| Scale::Fader),
+            AutomationTarget::SendMute(bus) => self.send(bus).map(|_| Scale::SWITCH),
+            AutomationTarget::Bypass { insert } => {
+                self.routing.inserts.get(insert).map(|_| Scale::SWITCH)
+            }
             AutomationTarget::Parameter { insert, id } => {
                 self.routing.inserts.get(insert)?.scale(id)
             }
         }
+    }
+    /// The first send to a bus.
+    pub fn send(&self, bus: BusId) -> Option<&Send> {
+        self.routing.sends.iter().find(|send| send.target == bus)
+    }
+    fn send_mut(&mut self, bus: BusId) -> Option<&mut Send> {
+        let mut sends = self.routing.sends.iter_mut();
+        sends.find(|send| send.target == bus)
     }
     /// The curve of a target, also when it is switched off.
     pub fn curve(&self, target: AutomationTarget) -> Option<&Curve> {
@@ -179,6 +237,11 @@ impl Track {
             AutomationTarget::Parameter { insert, id } => {
                 self.routing.inserts.get(insert)?.automation.get(&id)
             }
+            AutomationTarget::Bypass { insert } => {
+                Some(&self.routing.inserts.get(insert)?.bypass_automation)
+            }
+            AutomationTarget::SendLevel(bus) => Some(&self.send(bus)?.automation.level),
+            AutomationTarget::SendMute(bus) => Some(&self.send(bus)?.automation.mute),
             _ => self
                 .automation
                 .iter()
@@ -186,11 +249,25 @@ impl Track {
                 .map(|lane| &lane.curve),
         }
     }
-    /// The curve of a target, made if there is none. None without the insert.
+    /// The curve of a target, made if there is none. None without the insert or
+    /// the send.
     pub fn curve_mut(&mut self, target: AutomationTarget) -> Option<&mut Curve> {
-        if let AutomationTarget::Parameter { insert, id } = target {
-            let insert = self.routing.inserts.get_mut(insert)?;
-            return Some(insert.automation.entry(id).or_default());
+        match target {
+            AutomationTarget::Parameter { insert, id } => {
+                let insert = self.routing.inserts.get_mut(insert)?;
+                return Some(insert.automation.entry(id).or_default());
+            }
+            AutomationTarget::Bypass { insert } => {
+                let insert = self.routing.inserts.get_mut(insert)?;
+                return Some(&mut insert.bypass_automation);
+            }
+            AutomationTarget::SendLevel(bus) => {
+                return Some(&mut self.send_mut(bus)?.automation.level);
+            }
+            AutomationTarget::SendMute(bus) => {
+                return Some(&mut self.send_mut(bus)?.automation.mute);
+            }
+            _ => {}
         }
         let index = match self.automation.iter().position(|l| l.target == target) {
             Some(index) => index,
@@ -205,12 +282,20 @@ impl Track {
         Some(&mut self.automation[index].curve)
     }
     pub fn remove_curve(&mut self, target: AutomationTarget) {
-        if let AutomationTarget::Parameter { insert, id } = target {
-            if let Some(insert) = self.routing.inserts.get_mut(insert) {
-                insert.automation.remove(&id);
+        match target {
+            AutomationTarget::Parameter { insert, id } => {
+                if let Some(insert) = self.routing.inserts.get_mut(insert) {
+                    insert.automation.remove(&id);
+                }
             }
-        } else {
-            self.automation.retain(|lane| lane.target != target);
+            AutomationTarget::Bypass { .. }
+            | AutomationTarget::SendLevel(_)
+            | AutomationTarget::SendMute(_) => {
+                if let Some(curve) = self.curve_mut(target) {
+                    *curve = Curve::default();
+                }
+            }
+            _ => self.automation.retain(|lane| lane.target != target),
         }
     }
     /// The curve that sets the value during playback, if there is one.
@@ -220,11 +305,19 @@ impl Track {
     pub(crate) fn validate_automation(&self) -> Result<()> {
         for (index, lane) in self.automation.iter().enumerate() {
             lane.curve.validate(|value| match lane.target {
-                AutomationTarget::Volume => (0.0..=2.0).contains(&value),
+                AutomationTarget::Volume => is_gain(value),
                 AutomationTarget::Pan => (-1.0..=1.0).contains(&value),
-                AutomationTarget::Parameter { .. } => false,
+                AutomationTarget::Mute | AutomationTarget::Solo => is_switch(value),
+                _ => false,
             })?;
-            if matches!(lane.target, AutomationTarget::Parameter { .. })
+            let own = matches!(
+                lane.target,
+                AutomationTarget::Volume
+                    | AutomationTarget::Pan
+                    | AutomationTarget::Mute
+                    | AutomationTarget::Solo
+            );
+            if !own
                 || self.automation[..index]
                     .iter()
                     .any(|other| other.target == lane.target)
@@ -236,36 +329,119 @@ impl Track {
     }
 }
 
+type Heights = Vec<(f64, f32)>;
+
+/// Whether a switch is on. None without points.
+fn switched(points: &[(f64, f32)], frame: f64) -> Option<bool> {
+    height_at(points, true, frame).map(|height| height >= 0.5)
+}
+
 /// The active lanes of a track, prepared for the audio thread.
-#[derive(Default)]
+struct TrackMoves {
+    volume: Heights,
+    pan: Heights,
+    mute: Heights,
+    solo: Heights,
+}
+
+struct SendMoves {
+    level: Heights,
+    mute: Heights,
+}
+
+/// The active curves of the mixer, prepared for the audio thread.
 pub(crate) struct Moves {
-    volume: Vec<(f64, f32)>,
-    pan: Vec<(f64, f32)>,
+    tracks: Vec<TrackMoves>,
+    /// On while automation solos any track.
+    solo: Heights,
+    /// Counted through all channels, as are the inserts.
+    sends: Vec<SendMoves>,
+    bypasses: Vec<Heights>,
 }
 
 impl Moves {
-    pub fn prepare(track: &Track) -> Self {
-        let heights = |target, scale| {
-            track
-                .automation(target)
-                .map(|curve| curve.heights(scale))
-                .unwrap_or_default()
+    pub fn prepare(project: &Project) -> Self {
+        let active = |curve: &Curve, scale| {
+            if curve.is_active() {
+                curve.heights(scale)
+            } else {
+                vec![]
+            }
         };
+        let tracks: Vec<_> = project
+            .tracks
+            .iter()
+            .map(|track| {
+                let heights = |target, scale| {
+                    track
+                        .automation(target)
+                        .map_or_else(Vec::new, |curve| curve.heights(scale))
+                };
+                TrackMoves {
+                    volume: heights(AutomationTarget::Volume, Scale::Fader),
+                    pan: heights(AutomationTarget::Pan, Scale::PAN),
+                    mute: heights(AutomationTarget::Mute, Scale::SWITCH),
+                    solo: heights(AutomationTarget::Solo, Scale::SWITCH),
+                }
+            })
+            .collect();
+        let sends = project.channel_routings().flat_map(|r| &r.sends);
         Self {
-            volume: heights(AutomationTarget::Volume, Scale::Fader),
-            pan: heights(AutomationTarget::Pan, Scale::PAN),
+            solo: any_on(tracks.iter().map(|track| &track.solo[..])),
+            tracks,
+            sends: sends
+                .map(|send| SendMoves {
+                    level: active(&send.automation.level, Scale::Fader),
+                    mute: active(&send.automation.mute, Scale::SWITCH),
+                })
+                .collect(),
+            bypasses: inserts(project)
+                .map(|(_, insert)| active(&insert.bypass_automation, Scale::SWITCH))
+                .collect(),
         }
     }
-    pub fn is_empty(&self) -> bool {
-        self.volume.is_empty() && self.pan.is_empty()
+    /// Whether automation solos a track, in place of its button.
+    pub fn solos(&self, track: usize) -> bool {
+        !self.tracks[track].solo.is_empty()
     }
-    /// The gains of both sides at a frame, given the controls of the mixer.
-    fn gains(&self, frame: f64, gain: f32, pan: f32) -> [f32; 2] {
-        let gain =
-            height_at(&self.volume, false, frame).map_or(gain, |height| Scale::Fader.value(height));
-        let pan = height_at(&self.pan, false, frame).map_or(pan, |height| Scale::PAN.value(height));
-        sides(gain, pan)
+    /// Whether automation bypasses an insert, in place of its button.
+    pub fn bypasses(&self, insert: usize) -> bool {
+        !self.bypasses[insert].is_empty()
     }
+}
+
+/// A switch that is on while any of the given ones is.
+fn any_on<'a>(switches: impl Iterator<Item = &'a [(f64, f32)]>) -> Heights {
+    let mut count = 0i64;
+    let mut changes = vec![];
+    for points in switches {
+        // The first point holds backwards as well.
+        let mut on = points.first().is_some_and(|(_, height)| *height >= 0.5);
+        count += i64::from(on);
+        if let Some((at, _)) = points.first() {
+            changes.push((*at, 0));
+        }
+        for &(at, height) in points {
+            let next = height >= 0.5;
+            changes.push((at, i64::from(next) - i64::from(on)));
+            on = next;
+        }
+    }
+    changes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if changes.is_empty() {
+        return vec![];
+    }
+    let height = |count| if count > 0 { 1. } else { 0. };
+    let mut result = vec![(0., height(count))];
+    for (at, change) in changes {
+        count += change;
+        match result.last_mut() {
+            Some(last) if last.0 == at => last.1 = height(count),
+            Some(last) if last.1 == height(count) => {}
+            _ => result.push((at, height(count))),
+        }
+    }
+    result
 }
 
 pub(crate) fn sides(gain: f32, pan: f32) -> [f32; 2] {
@@ -275,7 +451,9 @@ pub(crate) fn sides(gain: f32, pan: f32) -> [f32; 2] {
 /// Moves of one block, and the project frames it covers.
 #[derive(Clone, Copy)]
 pub(crate) struct MoveInput<'a> {
-    pub tracks: &'a [Moves],
+    pub moves: &'a Moves,
+    /// Whether a button solos any track.
+    pub solo: bool,
     /// Project frame of the first frame that enters the graph.
     pub from: f64,
     pub step: f64,
@@ -285,9 +463,25 @@ pub(crate) struct MoveInput<'a> {
     pub playing: bool,
 }
 
+/// Multiply a block by gains that are ramped between the frames of `at`.
+fn ramp(block: &mut [[f32; 2]], at: impl Fn(usize) -> [f32; 2]) {
+    let mut from = at(0);
+    for (chunk, samples) in block.chunks_mut(STRIDE).enumerate() {
+        let length = samples.len();
+        let to = at(chunk * STRIDE + length);
+        for (index, sample) in samples.iter_mut().enumerate() {
+            let share = index as f32 / length as f32;
+            for channel in 0..2 {
+                sample[channel] *= from[channel] + (to[channel] - from[channel]) * share;
+            }
+        }
+        from = to;
+    }
+}
+
+/// `late` is how many frames after it entered the graph a block arrives.
 impl MoveInput<'_> {
-    /// The project frame at `index` in a block that arrives `late` frames after
-    /// it entered the graph.
+    /// The project frame at `index` in a block.
     fn frame(&self, index: usize, late: usize) -> f64 {
         if !self.playing {
             return self.from;
@@ -298,23 +492,70 @@ impl MoveInput<'_> {
             _ => frame,
         }
     }
-    /// Multiply a block that reaches the fader `late` frames after it entered
-    /// the graph.
-    pub fn apply(&self, track: usize, late: usize, gain: f32, pan: f32, block: &mut [[f32; 2]]) {
-        let moves = &self.tracks[track];
-        let at = |index| moves.gains(self.frame(index, late), gain, pan);
-        let mut from = at(0);
-        for (chunk, samples) in block.chunks_mut(STRIDE).enumerate() {
-            let length = samples.len();
-            let to = at(chunk * STRIDE + length);
-            for (index, sample) in samples.iter_mut().enumerate() {
-                let share = index as f32 / length as f32;
-                for channel in 0..2 {
-                    sample[channel] *= from[channel] + (to[channel] - from[channel]) * share;
-                }
-            }
-            from = to;
+    /// Whether the mute and solo buttons do not tell if a track is audible.
+    pub fn gates(&self, track: usize) -> bool {
+        !self.moves.solo.is_empty() || !self.moves.tracks[track].mute.is_empty()
+    }
+    /// 1 where a track is audible, otherwise 0.
+    fn gate(&self, track: usize, mix: &BlockMixer, frame: f64) -> f32 {
+        if !self.gates(track) {
+            return f32::from(mix.audible);
         }
+        let moves = &self.moves.tracks[track];
+        let muted = switched(&moves.mute, frame).unwrap_or(mix.mute);
+        let solo = switched(&moves.solo, frame).unwrap_or(mix.solo);
+        let any = self.solo || switched(&self.moves.solo, frame).unwrap_or(false);
+        f32::from(!muted && (solo || !any))
+    }
+    /// Silence a track where it is not audible.
+    pub fn apply_gate(&self, track: usize, late: usize, mix: &BlockMixer, block: &mut [[f32; 2]]) {
+        if self.gates(track) {
+            ramp(block, |index| {
+                [self.gate(track, mix, self.frame(index, late)); 2]
+            });
+        } else if !mix.audible {
+            block.fill([0.; 2]);
+        }
+    }
+    /// Whether the fader of a track moves.
+    pub fn fades(&self, track: usize) -> bool {
+        let moves = &self.moves.tracks[track];
+        self.gates(track) || !moves.volume.is_empty() || !moves.pan.is_empty()
+    }
+    pub fn apply_fader(&self, track: usize, late: usize, mix: &BlockMixer, block: &mut [[f32; 2]]) {
+        let moves = &self.moves.tracks[track];
+        ramp(block, |index| {
+            let frame = self.frame(index, late);
+            let gain = height_at(&moves.volume, false, frame)
+                .map_or(mix.gain, |height| Scale::Fader.value(height));
+            let pan = height_at(&moves.pan, false, frame)
+                .map_or(mix.pan, |height| Scale::PAN.value(height));
+            sides(gain * self.gate(track, mix, frame), pan)
+        });
+    }
+    /// `gain` and `enabled` apply without automation.
+    pub fn apply_send(
+        &self,
+        send: usize,
+        late: usize,
+        gain: f32,
+        enabled: bool,
+        block: &mut [[f32; 2]],
+    ) {
+        let moves = &self.moves.sends[send];
+        ramp(block, |index| {
+            let frame = self.frame(index, late);
+            if switched(&moves.mute, frame).unwrap_or(!enabled) {
+                return [0.; 2];
+            }
+            let level = height_at(&moves.level, false, frame);
+            [level.map_or(gain, |height| Scale::Fader.value(height)); 2]
+        });
+    }
+    /// Whether an insert is bypassed as a block reaches it.
+    pub fn bypassed(&self, insert: usize, late: usize, button: bool) -> bool {
+        let moves = &self.moves.bypasses[insert];
+        switched(moves, self.frame(0, late)).unwrap_or(button)
     }
 }
 
@@ -430,5 +671,23 @@ impl ParameterMoves {
             }
         }
         &self.events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_solo_of_any_track_is_found_everywhere() {
+        let first = [(10., 1.), (20., 0.), (40., 1.), (50., 0.)];
+        let second = [(5., 0.), (15., 1.), (30., 0.)];
+        let any = any_on([&first[..], &[], &second].into_iter());
+        for frame in 0..60 {
+            let frame = f64::from(frame);
+            let on = |points| switched(points, frame).unwrap();
+            assert_eq!(on(&any), on(&first) || on(&second), "at {frame}");
+        }
+        assert!(any_on([&[][..]].into_iter()).is_empty());
     }
 }

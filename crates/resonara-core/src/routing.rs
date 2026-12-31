@@ -52,6 +52,9 @@ pub struct Insert {
     /// Parameters of the plug-in along the arrangement, by their ID.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub automation: BTreeMap<u32, Curve>,
+    /// The bypass along the arrangement.
+    #[serde(default, skip_serializing_if = "Curve::is_unused")]
+    pub bypass_automation: Curve,
 }
 /// A channel after its inserts and before its fader.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -69,6 +72,22 @@ pub struct Send {
     pub pre_fader: bool,
     #[serde(default = "enabled")]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "SendAutomation::is_unused")]
+    pub automation: SendAutomation,
+}
+/// The controls of a send along the arrangement.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct SendAutomation {
+    #[serde(default, skip_serializing_if = "Curve::is_unused")]
+    pub level: Curve,
+    /// 1 while the send is off, otherwise 0.
+    #[serde(default, skip_serializing_if = "Curve::is_unused")]
+    pub mute: Curve,
+}
+impl SendAutomation {
+    fn is_unused(&self) -> bool {
+        self.level.is_unused() && self.mute.is_unused()
+    }
 }
 fn enabled() -> bool {
     true
@@ -424,6 +443,7 @@ impl Project {
                 if !send.gain.is_finite() {
                     return Err("Send gain must be finite".into());
                 }
+                send.validate_automation()?;
             }
         }
         // All output, send and side-chain choices participate, even disabled or
@@ -460,16 +480,15 @@ impl Project {
     pub fn routing_graph(&self) -> Result<RoutingGraph> {
         self.lower_routing_graph(false).map(|(graph, _)| graph)
     }
+    /// The graph with everything that a control can switch on.
     pub(crate) fn routing_graph_with_insert_controls(
         &self,
     ) -> Result<(RoutingGraph, Vec<(NodeId, usize)>)> {
         self.lower_routing_graph(true)
     }
-    fn lower_routing_graph(
-        &self,
-        live_bypass: bool,
-    ) -> Result<(RoutingGraph, Vec<(NodeId, usize)>)> {
+    fn lower_routing_graph(&self, live: bool) -> Result<(RoutingGraph, Vec<(NodeId, usize)>)> {
         self.validate_routing()?;
+        let sends = |send: &Send| live || send.enabled || send.automation.mute.is_active();
         let mut insert_controls = Vec::new();
         let mut insert_offset = 0;
         let mut graph = RoutingGraph {
@@ -531,7 +550,7 @@ impl Project {
             for (slot, insert) in routing.inserts.iter().enumerate() {
                 // Live bypass keeps every processor (and its GUI) allocated.
                 // Static/offline routing can still omit disabled inserts.
-                if insert.bypass && !live_bypass {
+                if insert.bypass && !live {
                     continue;
                 }
                 let id = NodeId(graph.nodes.len() as u64);
@@ -566,7 +585,7 @@ impl Project {
             if routing
                 .sends
                 .iter()
-                .any(|send| send.enabled && send.pre_fader)
+                .any(|send| sends(send) && send.pre_fader)
             {
                 let id = NodeId(graph.nodes.len() as u64);
                 let processor = if channel < self.tracks.len() {
@@ -600,7 +619,7 @@ impl Project {
                 gain: 1.0,
             });
             for (slot, send) in routing.sends.iter().enumerate() {
-                if !send.enabled {
+                if !sends(send) {
                     continue;
                 }
                 let id = NodeId(graph.nodes.len() as u64);

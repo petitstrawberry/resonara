@@ -144,6 +144,7 @@ fn a_parameter_curve_belongs_to_its_insert() {
         bypass: false,
         sidechain: None,
         automation: Default::default(),
+        bypass_automation: Default::default(),
     };
     p.tracks[0].routing.inserts = vec![
         insert(InsertKind::Clap { plugin }),
@@ -177,4 +178,134 @@ fn a_parameter_curve_belongs_to_its_insert() {
     assert!(bad.validate().is_err());
     p.tracks[0].automation = vec![lane(target(1, 4), &[(0, 1.)])];
     assert!(p.validate().is_err());
+}
+
+fn curve(points: &[(u64, f32)]) -> Curve {
+    lane(AutomationTarget::Volume, points).curve
+}
+
+#[test]
+fn mute_and_solo_switch_along_the_arrangement() {
+    let mut p = project(vec![lane(
+        AutomationTarget::Mute,
+        &[(2000, 1.), (4000, 0.)],
+    )]);
+    p.tracks[0].gain = 0.25;
+    let mut other = project(vec![]).tracks.remove(0);
+    other.gain = 0.5;
+    p.tracks.push(other);
+    let at = |out: &[[f32; 2]], frame: usize| out[frame][0];
+    let out = render(&p, 512);
+    // The first point holds backwards, whatever the button says.
+    for (frame, value) in [(100, 0.5), (3000, 0.5), (4100, 0.75), (9000, 0.75)] {
+        near(at(&out, frame), value);
+    }
+    // While the second one is soloed, the first is silent.
+    p.tracks[1].automation = vec![lane(
+        AutomationTarget::Solo,
+        &[(0, 0.), (6000, 1.), (8000, 0.)],
+    )];
+    let out = render(&p, 480);
+    for (frame, value) in [(5000, 0.75), (7000, 0.5), (8100, 0.75)] {
+        near(at(&out, frame), value);
+    }
+    // The button of an automated track is out of use, others still count.
+    p.tracks[1].solo = true;
+    near(at(&render(&p, 480), 5000), 0.75);
+    p.tracks[0].solo = true;
+    p.tracks[1].automation.clear();
+    p.tracks[1].solo = false;
+    near(at(&render(&p, 480), 5000), 0.25);
+}
+
+#[test]
+fn a_muted_track_is_silent_in_its_sends_and_returns_at_once() {
+    use resonara_core::{BusKind, Send};
+    for pre_fader in [false, true] {
+        let mut p = project(vec![lane(AutomationTarget::Mute, &[(0, 1.), (4800, 0.)])]);
+        p.master = 0.5;
+        let aux = p.add_bus("Aux", BusKind::Aux);
+        p.tracks[0].routing.sends.push(Send {
+            target: aux,
+            gain: 1.,
+            pre_fader,
+            enabled: true,
+            automation: Default::default(),
+        });
+        let out = render(&p, 512);
+        assert!(out[..4700].iter().all(|frame| *frame == [0.; 2]));
+        near(out[4900][0], if pre_fader { 0.75 } else { 0.5 });
+    }
+}
+
+#[test]
+fn sends_and_bypasses_are_automated_with_what_they_belong_to() {
+    use resonara_core::{BusId, BusKind, Send};
+    let mut p = project(vec![]);
+    p.master = 0.5;
+    let aux = p.add_bus("Aux", BusKind::Aux);
+    p.tracks[0].routing.inserts.push(Insert {
+        kind: InsertKind::Gain { gain: 0.5 },
+        bypass: true,
+        sidechain: None,
+        automation: Default::default(),
+        bypass_automation: Default::default(),
+    });
+    p.tracks[0].routing.sends.push(Send {
+        target: aux,
+        gain: 0.1,
+        pre_fader: true,
+        enabled: false,
+        automation: Default::default(),
+    });
+    let track = &mut p.tracks[0];
+    let (level, mute) = (
+        AutomationTarget::SendLevel(aux),
+        AutomationTarget::SendMute(aux),
+    );
+    let bypass = AutomationTarget::Bypass { insert: 0 };
+    for gone in [
+        AutomationTarget::SendLevel(BusId(99)),
+        AutomationTarget::Bypass { insert: 1 },
+    ] {
+        assert!(track.scale(gone).is_none() && track.curve_mut(gone).is_none());
+    }
+    *track.curve_mut(level).unwrap() = curve(&[(0, 0.5), (6000, 0.5), (6000, 1.)]);
+    *track.curve_mut(mute).unwrap() = curve(&[(0, 1.), (3000, 0.)]);
+    *track.curve_mut(bypass).unwrap() = curve(&[(0, 1.), (8000, 0.)]);
+    let text = serde_json::to_string(&p).unwrap();
+    let p: Project = serde_json::from_str(&text).unwrap();
+    // The fader halves the direct way, the send passes it by.
+    let check = |out: &[[f32; 2]]| {
+        for (frame, value) in [(2000, 0.25), (4000, 0.5), (7000, 0.75), (8200, 0.375)] {
+            near(out[frame][0], value);
+        }
+    };
+    check(&render(&p, 512));
+    check(&render(&p, 333));
+    let mut plain = p.clone();
+    for target in [level, mute, bypass] {
+        plain.tracks[0].remove_curve(target);
+    }
+    assert!(render(&plain, 512).iter().all(|frame| *frame == [0.25; 2]));
+    let text = serde_json::to_string(&plain).unwrap();
+    assert!(!text.contains("bypass_automation") && !text.contains("mute\":{"));
+    // A switch is on or off.
+    let mut bad = p.clone();
+    bad.tracks[0].curve_mut(mute).unwrap().points[0].value = 0.5;
+    assert!(bad.validate().is_err());
+    // Switching the send by hand keeps the graph that plays.
+    let (mut playback, mut renderer) = Playback::new(&plain, 48000, 0, false).unwrap();
+    let engine = renderer.engine_mut() as *const Engine;
+    let mut out = [0f32; 512];
+    renderer.render(&mut out, 2);
+    assert_eq!(out[100], 0.25);
+    plain.tracks[0].routing.sends[0].enabled = true;
+    playback.update(&plain).unwrap();
+    renderer.render(&mut out, 2);
+    near(out[200], 0.3);
+    playback.update(&p).unwrap();
+    renderer.render(&mut out, 2);
+    near(out[200], 0.25);
+    assert_eq!(renderer.engine_mut() as *const Engine, engine);
 }

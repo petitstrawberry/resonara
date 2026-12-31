@@ -178,6 +178,9 @@ pub(crate) struct BlockMixer {
     pub gain: f32,
     pub pan: f32,
     pub audible: bool,
+    /// The buttons of a track, of which `audible` follows without automation.
+    pub mute: bool,
+    pub solo: bool,
     pub peak: [f32; 2],
 }
 impl BlockMixer {
@@ -886,14 +889,15 @@ impl CompiledGraph {
                 .map(|(_, slot)| *slot);
         }
     }
-    pub(crate) fn refresh_unavailable(&mut self, bypasses: &[bool]) -> u32 {
+    /// `bypassed` tells which inserts are bypassed throughout.
+    pub(crate) fn refresh_unavailable(&mut self, bypassed: impl Fn(usize) -> bool) -> u32 {
         self.info.unavailable_plugins = self
             .operations
             .iter()
             .filter(|op| {
                 matches!(op.processor, RuntimeProcessor::MissingInstrument)
                     || matches!(op.processor, RuntimeProcessor::MissingClap)
-                        && !op.insert_control.is_some_and(|slot| bypasses[slot])
+                        && !op.insert_control.is_some_and(&bypassed)
             })
             .count() as u32;
         self.info.unavailable_plugins
@@ -968,7 +972,7 @@ impl CompiledGraph {
         frames: usize,
         mixers: &mut [BlockMixer],
         buses: &mut [BlockMixer],
-        send_gains: &[f32],
+        sends: &[(f32, bool)],
         insert_bypasses: &[bool],
         notes: NoteInput,
         moves: crate::automation::MoveInput,
@@ -1016,7 +1020,10 @@ impl CompiledGraph {
                 }
             }
             let block = &mut self.scratch[start..start + frames];
-            if op.insert_control.is_some_and(|slot| insert_bypasses[slot]) {
+            if op
+                .insert_control
+                .is_some_and(|slot| moves.bypassed(slot, delays.arrival, insert_bypasses[slot]))
+            {
                 // Dry passthrough retains DSP/GUI lifetime. Still deliver GUI
                 // parameter edits on this same symbolic audio thread.
                 if let RuntimeProcessor::Clap(plugin) = &mut op.processor
@@ -1061,19 +1068,17 @@ impl CompiledGraph {
                     if plugin.process_with_notes(block, &voices.events).is_err() {
                         return false;
                     }
-                    if !mixers[*track].audible {
-                        block.fill([0.0; 2]);
-                    }
+                    let late = delays.arrival + delays.dry.ring.len();
+                    moves.apply_gate(*track, late, &mixers[*track], block);
                 }
                 RuntimeProcessor::Plain(Processor::TrackSource { track }) => {
-                    if mixers[*track].audible {
+                    if mixers[*track].audible || moves.gates(*track) {
                         source(*track, block);
+                        moves.apply_gate(*track, delays.arrival, &mixers[*track], block);
                     }
                 }
                 RuntimeProcessor::Plain(Processor::TrackGate { track }) => {
-                    if !mixers[*track].audible {
-                        block.fill([0.0; 2]);
-                    }
+                    moves.apply_gate(*track, delays.arrival, &mixers[*track], block);
                 }
                 RuntimeProcessor::Plain(Processor::BusGate { bus }) => {
                     if !buses[*bus].audible {
@@ -1082,8 +1087,8 @@ impl CompiledGraph {
                 }
                 RuntimeProcessor::Plain(Processor::TrackFader { track }) => {
                     let mix = &mut mixers[*track];
-                    if mix.audible && moves.tracks.get(*track).is_some_and(|m| !m.is_empty()) {
-                        moves.apply(*track, delays.arrival, mix.gain, mix.pan, block);
+                    if moves.fades(*track) {
+                        moves.apply_fader(*track, delays.arrival, mix, block);
                         mix.measure(block);
                     } else {
                         apply_fader(block, mix);
@@ -1099,11 +1104,8 @@ impl CompiledGraph {
                     }
                 }
                 RuntimeProcessor::Plain(Processor::SendGain { send }) => {
-                    let gain = send_gains[*send];
-                    for sample in block {
-                        sample[0] *= gain;
-                        sample[1] *= gain;
-                    }
+                    let (gain, enabled) = sends[*send];
+                    moves.apply_send(*send, delays.arrival, gain, enabled, block);
                 }
                 RuntimeProcessor::Delay(line) => {
                     for sample in block {

@@ -226,6 +226,10 @@ struct Daw {
     automation_shown: State<bool>,
     /// The track whose automated value is being chosen.
     automation_choice: State<Option<usize>>,
+    /// The project frame whose automation the controls show, and the switches
+    /// that it sets there.
+    automation_frame: Rc<Cell<f64>>,
+    automation_switches: Rc<RefCell<Vec<bool>>>,
     point_drag: Rc<RefCell<Option<automation::PointDrag>>>,
     /// The last press made a point, which a double click then keeps.
     point_made: Rc<Cell<bool>>,
@@ -370,6 +374,8 @@ impl Daw {
             dialog: state(11, Dialog::None),
             automation_shown: state(60, false),
             automation_choice: state(61, None),
+            automation_frame: Rc::default(),
+            automation_switches: Rc::default(),
             point_drag: Rc::default(),
             point_made: Rc::default(),
             export_depth: state(58, ExportFormat::default().depth),
@@ -563,6 +569,7 @@ impl Daw {
             m.channels.push(Channel::new(id));
         }
         m.channels.truncate(len);
+        self.place_automation(&m, self.playhead.get());
         for i in 0..len {
             let frame = self.playhead.get() * f64::from(m.project.sample_rate);
             m.channels[i].show_track(&m.project.tracks[i], frame);
@@ -849,9 +856,10 @@ impl Daw {
         self.mix(index, Some(scale::gain_from_fraction(position)), None, None);
     }
     fn mix(&self, index: usize, gain: Option<f32>, pan: Option<f32>, toggle: Option<bool>) {
-        use resonara_core::AutomationTarget::{Pan, Volume};
+        use resonara_core::AutomationTarget::{Mute, Pan, Solo, Volume};
         let gain = gain.filter(|_| !self.automated(index, Volume));
         let pan = pan.filter(|_| !self.automated(index, Pan));
+        let toggle = toggle.filter(|&solo| !self.automated(index, if solo { Solo } else { Mute }));
         let mut m = self.model.borrow_mut();
         if (m.io.is_some() || m.picker.is_some()) || index >= m.project.tracks.len() {
             return;
@@ -2504,6 +2512,7 @@ fn smoke() -> Result<()> {
             bypass: false,
             sidechain: None,
             automation: Default::default(),
+            bypass_automation: Default::default(),
         });
     }
     p.split(0, 48000)?;
@@ -2517,12 +2526,14 @@ fn smoke() -> Result<()> {
             bypass: false,
             sidechain: None,
             automation: Default::default(),
+            bypass_automation: Default::default(),
         });
         p.tracks[0].routing.sends.push(Send {
             target: aux,
             gain: 0.25,
             pre_fader: true,
             enabled: true,
+            automation: Default::default(),
         });
         p.tracks[0].routing.output = Destination::Bus(group);
         p.bus_mut(aux).unwrap().routing.inserts.push(Insert {
@@ -2530,6 +2541,7 @@ fn smoke() -> Result<()> {
             bypass: false,
             sidechain: None,
             automation: Default::default(),
+            bypass_automation: Default::default(),
         });
         p.bus_mut(aux).unwrap().routing.output = Destination::Bus(group);
         p.bus_mut(group).unwrap().routing.inserts.push(Insert {
@@ -2537,6 +2549,7 @@ fn smoke() -> Result<()> {
             bypass: false,
             sidechain: None,
             automation: Default::default(),
+            bypass_automation: Default::default(),
         });
     }
     let clap_id = std::env::var("RESONARA_SMOKE_CLAP_ID").ok();
@@ -2559,6 +2572,7 @@ fn smoke() -> Result<()> {
             bypass: false,
             sidechain: None,
             automation: Default::default(),
+            bypass_automation: Default::default(),
         });
     }
     p.save(&dir.join("smoke.resonara.json"))?;
@@ -2590,6 +2604,7 @@ fn smoke() -> Result<()> {
                     bypass: false,
                     sidechain: None,
                     automation: Default::default(),
+                    bypass_automation: Default::default(),
                 }),
             }
             let position = transport.load(Ordering::Relaxed);

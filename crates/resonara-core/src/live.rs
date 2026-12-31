@@ -178,12 +178,18 @@ impl Playback {
             for (control, bus) in self.controls.buses.iter().zip(&project.buses) {
                 control.set(bus);
             }
-            for (control, send) in self.controls.send_gains.iter().zip(
-                project
-                    .channel_routings()
-                    .flat_map(|routing| &routing.sends),
-            ) {
-                control.store(send.gain.to_bits(), Ordering::Relaxed);
+            let sends = project
+                .channel_routings()
+                .flat_map(|routing| &routing.sends);
+            for ((gain, switch), send) in self
+                .controls
+                .send_gains
+                .iter()
+                .zip(&self.controls.send_switches)
+                .zip(sends)
+            {
+                gain.store(send.gain.to_bits(), Ordering::Relaxed);
+                switch.store(send.enabled, Ordering::Relaxed);
             }
             self.controls.cycle.set(project.cycle);
             self.controls
@@ -204,7 +210,7 @@ impl Playback {
                 .flat_map(|routing| &routing.inserts)
                 .enumerate()
                 .filter(|(slot, insert)| {
-                    !insert.bypass
+                    !insert.is_always_bypassed()
                         && matches!(insert.kind, crate::InsertKind::Clap { .. })
                         && !owners
                             .iter()
@@ -556,11 +562,18 @@ fn same_sources(a: &Project, b: &Project) -> bool {
     a.tracks.len() == b.tracks.len()
         && a.channel_routings()
             .flat_map(|routing| &routing.inserts)
-            .map(|insert| &insert.automation)
+            .map(|insert| (&insert.automation, &insert.bypass_automation))
             .eq(b
                 .channel_routings()
                 .flat_map(|routing| &routing.inserts)
-                .map(|insert| &insert.automation))
+                .map(|insert| (&insert.automation, &insert.bypass_automation)))
+        && a.channel_routings()
+            .flat_map(|routing| &routing.sends)
+            .map(|send| &send.automation)
+            .eq(b
+                .channel_routings()
+                .flat_map(|routing| &routing.sends)
+                .map(|send| &send.automation))
         && a.tracks.iter().zip(&b.tracks).all(|(a, b)| {
             a.automation == b.automation
                 && a.instrument.as_ref().map(|i| &i.regions)
@@ -584,9 +597,10 @@ fn same_routing(a: &crate::ChannelRouting, b: &crate::ChannelRouting) -> bool {
             .zip(&b.inserts)
             .all(|(a, b)| a.kind == b.kind && a.sidechain == b.sidechain)
         && a.sends.len() == b.sends.len()
-        && a.sends.iter().zip(&b.sends).all(|(a, b)| {
-            a.target == b.target && a.pre_fader == b.pre_fader && a.enabled == b.enabled
-        })
+        && a.sends
+            .iter()
+            .zip(&b.sends)
+            .all(|(a, b)| a.target == b.target && a.pre_fader == b.pre_fader)
 }
 
 #[cfg(test)]
@@ -604,6 +618,7 @@ mod tests {
             bypass: false,
             sidechain: None,
             automation: Default::default(),
+            bypass_automation: Default::default(),
         });
         let (mut playback, mut renderer) = Playback::new(&project, 48_000, 0, false).unwrap();
         let generation = playback.current;
@@ -670,6 +685,7 @@ mod tests {
             bypass: false,
             sidechain: None,
             automation: Default::default(),
+            bypass_automation: Default::default(),
         });
         let (mut playback, mut renderer) = Playback::new(&project, 48_000, 0, false).unwrap();
         let late = playback.latencies[0];

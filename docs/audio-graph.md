@@ -53,7 +53,9 @@ destinations, send levels, pre/post choices, enabled flags, and bypass flags.
 `Bus(BusId)`), and additive `sends`. `InsertKind` is `Gain`, `OnePole`, `Delay`, or the bounded bundled `Clap` effect;
 bypass removes the processor from the compiled graph without deleting its saved
 parameters. An enabled send has a target bus, finite signed gain, and pre-fader
-choice. Disabled sends remain saved but do not contribute audio or graph edges.
+choice. Disabled sends remain saved and are silent. `Project::routing_graph` leaves
+them out unless their mute is automated; an engine for the project keeps them, so
+that they can be switched during playback.
 
 `BusId` is a serialized u64 identity, independent of display names and list order.
 `Project::add_bus` returns a unique ID; `bus`/`bus_mut` find it. `remove_bus` removes
@@ -173,12 +175,17 @@ separate latched audio-fault behavior below still stops playback.
   timeline for experiments, but automatic tail handling is not implemented
 - `Project::master_routing` holds the inserts of the stereo output. They follow
   the sum of all channels and precede the master fader and the metronome
-- A track can have one `AutomationLane` each for volume and pan. An enabled lane
-  with points replaces the control of the mixer. Points are project frames;
+- A track can have one `AutomationLane` each for volume, pan, mute and solo. An
+  enabled lane with points replaces the control of the mixer. Points are project frames;
   between them the value moves evenly on the scale of the fader, or of the pan.
   The fader evaluates it every 32 frames and ramps in between, at the time of the
   sound that arrives there, so latency before the fader does not shift it. A lane
   edit exchanges the region sources and keeps the graph
+- `Send::automation` holds the curves of a send for its level and its mute, and
+  `Insert::bypass_automation` the one of a bypass. Switches are 0 or 1 and hold
+  each point until the next one. Mute, solo and sends fade within 32 frames; a
+  bypass changes between two blocks of the graph. While automation solos a
+  track, all tracks that are not soloed are silent there
 - Plug-in parameters are automated by `Insert::automation`, so a curve stays with
   its insert. Every 32 frames the plug-in gets the values that have changed, as
   events in its block and at the time of the sound that reaches it. Stepped
@@ -370,7 +377,8 @@ third position or independent send pan is available.
 
 `Controls.send_gains` stores prepared send levels in deterministic track-then-bus,
 send-slot order, including disabled slots. `Project::send_control_index` resolves
-that stable prepared index outside rendering. Each active send uses a small
+that stable prepared index outside rendering. `Controls.send_switches` holds in the
+same order which sends are on. Each send uses a small
 `SendGain` processor with unit-gain connecting edges; the shared upstream insert
 still processes only once. Gains are sampled into preallocated storage once per
 quantum. Changing a send knob updates its atomic and project value without

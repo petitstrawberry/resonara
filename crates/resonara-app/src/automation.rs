@@ -3,7 +3,7 @@
 use super::*;
 use crate::theme;
 use crate::widgets::lit;
-use resonara_core::{AutomationPoint, AutomationTarget, ClapInsert, Scale, Track};
+use resonara_core::{AutomationPoint, AutomationTarget, ClapInsert, Project, Scale, Track};
 
 /// The line moves below the names of the regions.
 const TOP: f32 = 30.;
@@ -20,7 +20,7 @@ const NEAR: f32 = 7.;
 /// Levels this near to 0 dB, and pans this near to the center, become exact.
 const CATCH: f32 = 2.5;
 
-const GONE: &str = "The plug-in no longer exists";
+const GONE: &str = "What was automated no longer exists";
 
 /// A point that is being moved.
 pub(super) struct PointDrag {
@@ -37,10 +37,36 @@ pub(super) fn target_name(track: &Track, target: AutomationTarget) -> String {
     match target {
         AutomationTarget::Volume => "Volume".into(),
         AutomationTarget::Pan => "Pan".into(),
+        AutomationTarget::Mute => "Mute".into(),
+        AutomationTarget::Solo => "Solo".into(),
+        AutomationTarget::SendLevel(_) => "Send level".into(),
+        AutomationTarget::SendMute(_) => "Send mute".into(),
+        AutomationTarget::Bypass { .. } => "Bypass".into(),
         AutomationTarget::Parameter { id, .. } => plugin_of(track, target)
             .and_then(|plugin| plugin.parameters.iter().find(|p| p.id == id))
             .map_or_else(|| "Parameter".into(), |parameter| parameter.name.clone()),
     }
+}
+
+/// The name of a target with the send or the insert it belongs to.
+fn full_name(project: &Project, track: &Track, target: AutomationTarget) -> String {
+    let name = target_name(track, target);
+    let owner = match target {
+        AutomationTarget::SendLevel(bus) | AutomationTarget::SendMute(bus) => {
+            project.bus(bus).map(|bus| bus.name.clone())
+        }
+        AutomationTarget::Bypass { insert } | AutomationTarget::Parameter { insert, .. } => {
+            let insert = track.routing.inserts.get(insert);
+            insert.map(|insert| match insert.plugin() {
+                Some(plugin) => plugin.name.clone(),
+                None => Daw::insert_name(&insert.kind),
+            })
+        }
+        _ => None,
+    };
+    owner.map_or(name.clone(), |owner| {
+        format!("{} · {name}", theme::elide(&owner, 24))
+    })
 }
 
 fn plugin_of(track: &Track, target: AutomationTarget) -> Option<&ClapInsert> {
@@ -53,8 +79,13 @@ fn plugin_of(track: &Track, target: AutomationTarget) -> Option<&ClapInsert> {
 /// Values as they are drawn, given the scale of their target.
 fn value_text(target: AutomationTarget, scale: Scale, value: f32) -> String {
     match target {
-        AutomationTarget::Volume => theme::db(value),
+        AutomationTarget::Volume | AutomationTarget::SendLevel(_) => theme::db(value),
         AutomationTarget::Pan => theme::pan(value),
+        AutomationTarget::Mute | AutomationTarget::SendMute(_) => {
+            if value >= 0.5 { "Muted" } else { "Unmuted" }.into()
+        }
+        AutomationTarget::Solo => if value >= 0.5 { "Solo" } else { "No solo" }.into(),
+        AutomationTarget::Bypass { .. } => if value >= 0.5 { "Bypassed" } else { "Active" }.into(),
         AutomationTarget::Parameter { .. } if scale.stepped() => format!("{value:.0}"),
         AutomationTarget::Parameter { .. } => {
             let decimals = match value.abs() {
@@ -72,6 +103,16 @@ fn own_value(track: &Track, target: AutomationTarget) -> f32 {
     match target {
         AutomationTarget::Volume => track.gain,
         AutomationTarget::Pan => track.pan,
+        AutomationTarget::Mute => f32::from(track.mute),
+        AutomationTarget::Solo => f32::from(track.solo),
+        AutomationTarget::SendLevel(bus) => track.send(bus).map_or(0., |send| send.gain),
+        AutomationTarget::SendMute(bus) => {
+            track.send(bus).map_or(0., |send| f32::from(!send.enabled))
+        }
+        AutomationTarget::Bypass { insert } => {
+            let insert = track.routing.inserts.get(insert);
+            insert.map_or(0., |insert| f32::from(insert.bypass))
+        }
         AutomationTarget::Parameter { id, .. } => plugin_of(track, target)
             .and_then(|plugin| plugin.parameters.iter().find(|p| p.id == id))
             .map_or(0., |parameter| parameter.value as f32),
@@ -86,7 +127,18 @@ fn value_at(track: &Track, target: AutomationTarget, frame: f64) -> f32 {
         .unwrap_or_else(|| own_value(track, target))
 }
 
-/// What a channel shows, with its scale. The plug-in of a parameter may be gone.
+/// The switches of a track that automation sets.
+fn automated_switches(track: &Track) -> impl Iterator<Item = AutomationTarget> {
+    let sends = track.routing.sends.iter();
+    let inserts = 0..track.routing.inserts.len();
+    [AutomationTarget::Mute, AutomationTarget::Solo]
+        .into_iter()
+        .chain(sends.map(|send| AutomationTarget::SendMute(send.target)))
+        .chain(inserts.map(|insert| AutomationTarget::Bypass { insert }))
+        .filter(|target| track.automation(*target).is_some())
+}
+
+/// What a channel shows, with its scale. Its send or its insert may be gone.
 fn shown_target(track: &Track, channel: &Channel) -> (AutomationTarget, Scale) {
     let target = channel.automation.get();
     match track.scale(target) {
@@ -95,26 +147,30 @@ fn shown_target(track: &Track, channel: &Channel) -> (AutomationTarget, Scale) {
     }
 }
 
-/// Where the parameters of an insert are after it went from one place to
+/// Where the bypass and the parameters of an insert are after it went from one place to
 /// another, or away.
 pub(super) fn follow_insert(
     target: AutomationTarget,
     from: usize,
     to: Option<usize>,
 ) -> AutomationTarget {
-    let AutomationTarget::Parameter { insert, id } = target else {
-        return target;
+    let place = |insert: usize| {
+        if insert == from {
+            return to;
+        }
+        let closed = insert - usize::from(insert > from);
+        Some(closed + usize::from(to.is_some_and(|to| closed >= to)))
     };
-    if insert == from {
-        return to.map_or(AutomationTarget::Volume, |insert| {
-            AutomationTarget::Parameter { insert, id }
-        });
-    }
-    let closed = insert - usize::from(insert > from);
-    AutomationTarget::Parameter {
-        insert: closed + usize::from(to.is_some_and(|to| closed >= to)),
-        id,
-    }
+    let moved = match target {
+        AutomationTarget::Parameter { insert, id } => {
+            place(insert).map(|insert| AutomationTarget::Parameter { insert, id })
+        }
+        AutomationTarget::Bypass { insert } => {
+            place(insert).map(|insert| AutomationTarget::Bypass { insert })
+        }
+        _ => Some(target),
+    };
+    moved.unwrap_or(AutomationTarget::Volume)
 }
 
 fn y_of(height: f32, row: f32) -> f32 {
@@ -123,9 +179,9 @@ fn y_of(height: f32, row: f32) -> f32 {
 
 fn height_of(target: AutomationTarget, y: f32, row: f32) -> f32 {
     let rest = match target {
-        AutomationTarget::Volume => Some(Scale::Fader.height(1.)),
+        AutomationTarget::Volume | AutomationTarget::SendLevel(_) => Some(Scale::Fader.height(1.)),
         AutomationTarget::Pan => Some(0.5),
-        AutomationTarget::Parameter { .. } => None,
+        _ => None,
     };
     if let Some(rest) = rest.filter(|rest| (y - y_of(*rest, row)).abs() < CATCH) {
         return rest;
@@ -134,10 +190,10 @@ fn height_of(target: AutomationTarget, y: f32, row: f32) -> f32 {
 }
 
 impl Channel {
-    /// Show the parameter that the arrangement automates, if it is one.
-    fn show_parameter(&self, track: &Track, frame: f64) {
+    /// Show what the arrangement automates, unless the mixer has a text for it.
+    fn show_other(&self, track: &Track, frame: f64) {
         let (target, scale) = shown_target(track, self);
-        if matches!(target, AutomationTarget::Parameter { .. }) {
+        if !matches!(target, AutomationTarget::Volume | AutomationTarget::Pan) {
             let text = value_text(target, scale, value_at(track, target, frame));
             if self.parameter_text.get() != text {
                 self.parameter_text.set(text);
@@ -150,7 +206,7 @@ impl Channel {
             value_at(track, AutomationTarget::Volume, frame),
             value_at(track, AutomationTarget::Pan, frame),
         );
-        self.show_parameter(track, frame);
+        self.show_other(track, frame);
     }
     /// Show a level in every control and text of the channel.
     pub(super) fn show_level(&self, gain: f32, pan: f32) {
@@ -176,10 +232,55 @@ impl Channel {
 }
 
 impl Daw {
+    /// The value of a track at the playhead.
+    pub(super) fn value_now(&self, track: &Track, target: AutomationTarget) -> f32 {
+        value_at(track, target, self.automation_frame.get())
+    }
+    pub(super) fn is_on(&self, track: &Track, target: AutomationTarget) -> bool {
+        self.value_now(track, target) >= 0.5
+    }
+    /// Take the playhead for what the controls show. Tells whether a switch has
+    /// changed, which is drawn with the view.
+    pub(super) fn place_automation(&self, m: &Model, seconds: f64) -> bool {
+        self.automation_frame
+            .set(seconds * f64::from(m.project.sample_rate));
+        let tracks = m.project.tracks.iter();
+        let switches: Vec<bool> = tracks
+            .flat_map(|track| {
+                automated_switches(track).map(move |target| self.is_on(track, target))
+            })
+            .collect();
+        let changed = *self.automation_switches.borrow() != switches;
+        if changed {
+            *self.automation_switches.borrow_mut() = switches;
+        }
+        changed
+    }
+    /// Let the levels of the sends follow the playhead.
+    fn follow_sends(&self, index: usize, track: &Track) {
+        for (slot, send) in track.routing.sends.iter().enumerate() {
+            let target = AutomationTarget::SendLevel(send.target);
+            if track.automation(target).is_none() {
+                continue;
+            }
+            let value = self.value_now(track, target);
+            let controls = self.send_controls.borrow();
+            if let Some(control) = controls.get(&(RoutingTarget::Track(index), slot))
+                && control.gain.get() != value
+            {
+                control.gain.set(value);
+            }
+        }
+    }
+
     /// Let the controls of automated tracks follow the playhead.
     pub(super) fn follow_automation(&self, m: &Model, seconds: f64) {
         let frame = seconds * f64::from(m.project.sample_rate);
-        for (track, channel) in m.project.tracks.iter().zip(&m.channels) {
+        if self.place_automation(m, seconds) {
+            self.changed();
+        }
+        for (index, (track, channel)) in m.project.tracks.iter().zip(&m.channels).enumerate() {
+            self.follow_sends(index, track);
             if self.automation_shown.get() || track.automation.iter().any(|lane| lane.curve.enabled)
             {
                 channel.show_track(track, frame);
@@ -390,6 +491,7 @@ impl Daw {
         let channel = &m.channels[index];
         let (target, _) = shown_target(track, channel);
         let name = target_name(track, target);
+        let full = full_name(&m.project, track, target);
         let lane = track.curve(target);
         let drawn = lane.is_some_and(|lane| !lane.points.is_empty());
         let on = drawn && lane.is_some_and(|lane| lane.enabled);
@@ -423,14 +525,14 @@ impl Daw {
                 .frame(86., 22.)
                 .background(SystemColor::Text.with_opacity(0.05))
                 .clip_radius(theme::CONTROL_RADIUS)
-                .help(name)
+                .help(full)
                 .on_click(move || open.automation_choice.set(Some(index)))
                 .accessibility_label(format!("Automated value of {}", track.name))
                 .popover(shown, move || menu.target_menu(index)),
                 Text::from_state(match target {
                     AutomationTarget::Volume => channel.gain_text.clone(),
                     AutomationTarget::Pan => channel.pan_text.clone(),
-                    AutomationTarget::Parameter { .. } => channel.parameter_text.clone(),
+                    _ => channel.parameter_text.clone(),
                 })
                 .font_size(10.)
                 .monospaced_digits()
@@ -442,39 +544,58 @@ impl Daw {
         )
     }
 
-    /// What can be automated: the mixer, the parameters that already are, and
-    /// the way to those of each plug-in.
+    /// What can be automated: the mixer, the sends, the bypass and the parameters
+    /// that already are, and the way to those of each plug-in.
     fn target_menu(&self, index: usize) -> Menu {
         let m = self.model.borrow();
         let track = &m.project.tracks[index];
         let (current, _) = shown_target(track, &m.channels[index]);
-        let used = track.routing.inserts.iter().enumerate();
-        let used = used.flat_map(|(insert, item)| {
-            let ids = item
-                .automation
-                .iter()
-                .filter(|(id, curve)| !curve.points.is_empty() && item.scale(**id).is_some());
-            ids.map(move |(&id, _)| AutomationTarget::Parameter { insert, id })
-        });
-        let mut targets = vec![AutomationTarget::Volume, AutomationTarget::Pan];
-        targets.extend(used);
-        if !targets.contains(&current) {
-            targets.push(current);
+        let choice = |target| {
+            let s = self.clone();
+            MenuItemContent::new(theme::elide(&full_name(&m.project, track, target), 40))
+                .checked(current == target)
+                .callback(move || s.show_target(index, target))
+        };
+        let mut items: Vec<_> = [
+            AutomationTarget::Volume,
+            AutomationTarget::Pan,
+            AutomationTarget::Mute,
+            AutomationTarget::Solo,
+        ]
+        .map(choice)
+        .into();
+        if !track.routing.sends.is_empty() {
+            items.push(MenuItemContent::separator());
         }
-        let mut items: Vec<_> = targets
-            .into_iter()
-            .map(|target| {
-                let s = self.clone();
-                let name = target_name(track, target);
-                let label = match plugin_of(track, target) {
-                    Some(plugin) => theme::elide(&format!("{} · {name}", plugin.name), 40),
-                    None => name,
-                };
-                MenuItemContent::new(label)
-                    .checked(current == target)
-                    .callback(move || s.show_target(index, target))
-            })
-            .collect();
+        for send in &track.routing.sends {
+            items.push(choice(AutomationTarget::SendLevel(send.target)));
+            items.push(choice(AutomationTarget::SendMute(send.target)));
+        }
+        let mut used = vec![];
+        for (insert, item) in track.routing.inserts.iter().enumerate() {
+            let bypass = AutomationTarget::Bypass { insert };
+            // The bypass of a plug-in is listed with its parameters.
+            if item.plugin().is_none()
+                || bypass == current
+                || !item.bypass_automation.points.is_empty()
+            {
+                used.push(bypass);
+            }
+            for (&id, curve) in &item.automation {
+                let target = AutomationTarget::Parameter { insert, id };
+                if item.scale(id).is_some() && !curve.points.is_empty() && target != current {
+                    used.push(target);
+                }
+            }
+            if matches!(current, AutomationTarget::Parameter { insert: shown, .. } if shown == insert)
+            {
+                used.push(current);
+            }
+        }
+        if !used.is_empty() {
+            items.push(MenuItemContent::separator());
+            items.extend(used.into_iter().map(choice));
+        }
         let plugins = track.routing.inserts.iter().enumerate();
         let plugins: Vec<_> = plugins
             .filter_map(|(insert, item)| Some((insert, item.plugin()?)))
@@ -494,7 +615,7 @@ impl Daw {
             items.push(MenuItemContent::separator());
             items.extend(plugins);
         }
-        Menu::new(items)
+        Menu::new(items).width(280.)
     }
 
     /// The parameters of a plug-in, to choose the one to automate.
@@ -510,24 +631,31 @@ impl Daw {
         let Some((item, plugin)) = item.and_then(|item| Some((item, item.plugin()?))) else {
             return AnyView::new(Spacer::new().frame(1., 1.));
         };
-        let rows: Vec<Box<dyn View>> = plugin
+        let bypass = (
+            AutomationTarget::Bypass { insert },
+            "Bypass",
+            !item.bypass_automation.points.is_empty(),
+        );
+        let parameters = plugin
             .parameters
             .iter()
             .filter(|p| !p.hidden && !p.read_only)
-            .filter(|p| query.is_empty() || p.name.to_lowercase().contains(&query))
-            .map(|parameter| {
+            .map(|p| {
+                let curve = item.automation.get(&p.id);
+                (
+                    AutomationTarget::Parameter { insert, id: p.id },
+                    p.name.as_str(),
+                    curve.is_some_and(|curve| !curve.points.is_empty()),
+                )
+            });
+        let rows: Vec<Box<dyn View>> = std::iter::once(bypass)
+            .chain(parameters)
+            .filter(|(_, name, _)| query.is_empty() || name.to_lowercase().contains(&query))
+            .map(|(target, name, drawn)| {
                 let s = self.clone();
-                let target = AutomationTarget::Parameter {
-                    insert,
-                    id: parameter.id,
-                };
-                let drawn = item
-                    .automation
-                    .get(&parameter.id)
-                    .is_some_and(|curve| !curve.points.is_empty());
                 Box::new(
                     row! {
-                        Text::new(theme::elide(&parameter.name, 44)).font_size(13.),
+                        Text::new(theme::elide(name, 44)).font_size(13.),
                         Spacer::new(),
                         theme::caption(if drawn { "Automated" } else { "" })
                     }
@@ -537,19 +665,15 @@ impl Daw {
                         s.dialog.set(Dialog::None);
                         s.show_target(index, target);
                     })
-                    .accessibility_label(format!("Automate {}", parameter.name)),
+                    .accessibility_label(format!("Automate {name}")),
                 ) as Box<dyn View>
             })
             .collect();
         let list: AnyView = if rows.is_empty() {
             AnyView::new(
-                theme::caption(if query.is_empty() {
-                    "This plug-in has no parameters to automate."
-                } else {
-                    "No parameter has this name."
-                })
-                .padding(12.)
-                .frame(width - 48., 280.),
+                theme::caption("No parameter has this name.")
+                    .padding(12.)
+                    .frame(width - 48., 280.),
             )
         } else {
             AnyView::new(
@@ -707,7 +831,7 @@ impl Daw {
             let curve = track.curve(target);
             (
                 curve.is_some_and(|curve| !curve.points.is_empty()),
-                target_name(track, target),
+                full_name(&m.project, track, target),
             )
         };
         let (clear, hide) = (self.clone(), self.clone());

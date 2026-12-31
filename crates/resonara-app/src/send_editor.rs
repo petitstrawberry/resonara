@@ -60,6 +60,7 @@ impl Daw {
     ) {
         let choices = self.send_choices(target, slot);
         self.dialog.set(Dialog::None);
+        let before = slot.and_then(|index| Some((index, self.send_target(target, index)?)));
         if let Some((destination, _)) = choices.get(choice) {
             let destination = *destination;
             if let Some(index) = slot {
@@ -76,6 +77,9 @@ impl Daw {
             }
         } else if choice == choices.len() {
             self.create_aux_route_at(Some(RoutingMenu::Send(target)), slot);
+        }
+        if let Some((index, bus)) = before {
+            self.follow_automated_send(target, index, bus);
         }
     }
     pub(super) fn send_action(&self, target: RoutingTarget, slot: usize, action: usize) {

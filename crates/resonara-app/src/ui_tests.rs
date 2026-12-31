@@ -1205,6 +1205,7 @@ fn a_parameter_is_chosen_and_drawn_and_follows_its_insert() {
         bypass: false,
         sidechain: None,
         automation: Default::default(),
+        bypass_automation: Default::default(),
     };
     p.tracks[0].routing.inserts = vec![insert("First"), insert("Second")];
     let s = Daw::new(p);
@@ -1253,6 +1254,112 @@ fn a_parameter_is_chosen_and_drawn_and_follows_its_insert() {
     assert_eq!(shown(&s), AutomationTarget::Volume);
     s.undo(false);
     assert!(value(&s, 0).is_some());
+}
+
+#[test]
+fn switches_and_sends_are_automated_and_their_controls_follow() {
+    use resonara_core::{AutomationPoint, AutomationTarget, Insert, InsertKind};
+    let mut p = project();
+    let bus = p.add_bus("Room", resonara_core::BusKind::Aux);
+    let other = p.add_bus("Hall", resonara_core::BusKind::Aux);
+    p.tracks[0].routing.inserts.push(Insert {
+        kind: InsertKind::Gain { gain: 1. },
+        bypass: false,
+        sidechain: None,
+        automation: Default::default(),
+        bypass_automation: Default::default(),
+    });
+    let s = Daw::new(p);
+    let target = RoutingTarget::Track(0);
+    s.add_send(target, bus);
+    let mut ui = Screen::new(&s, WIDE);
+    s.toggle_automation();
+    ui.settle();
+    let choose = |ui: &mut Screen, label: &str| {
+        ui.click("Automated value of Track 0");
+        let nodes = ui.nodes();
+        let found = nodes.into_iter().find(|n| {
+            n.properties.role == AccessibilityRole::MenuItem && n.properties.label == label
+        });
+        let at = center(&found.unwrap_or_else(|| panic!("no item {label}")));
+        ui.click_at(at);
+        ui.settle();
+    };
+    let shown = |s: &Daw| s.model.borrow().channels[0].automation.get();
+    let text = |s: &Daw| s.model.borrow().channels[0].parameter_text.get();
+    // Above the middle a switch is on, below it is off.
+    for (label, target, on, off) in [
+        ("Mute", AutomationTarget::Mute, "Muted", "Unmuted"),
+        ("Solo", AutomationTarget::Solo, "Solo", "No solo"),
+        (
+            "Room · Send mute",
+            AutomationTarget::SendMute(bus),
+            "Muted",
+            "Unmuted",
+        ),
+        (
+            "Gain · Bypass",
+            AutomationTarget::Bypass { insert: 0 },
+            "Bypassed",
+            "Active",
+        ),
+    ] {
+        choose(&mut ui, label);
+        assert_eq!(shown(&s), target);
+        assert_eq!(text(&s), off);
+        let b = ui.one("Regions of Track 0").bounds;
+        ui.click_at(Point::new(b.origin.x + 100., b.origin.y + 40.));
+        ui.click_at(Point::new(b.origin.x + 300., b.origin.y + 95.));
+        let m = s.model.borrow();
+        let points = &m.project.tracks[0].curve(target).unwrap().points;
+        let values: Vec<_> = points.iter().map(|point| point.value).collect();
+        assert_eq!(values, [1., 0.], "{label}");
+        drop(m);
+        s.seek(0.);
+        assert_eq!(text(&s), on);
+        s.seek(1000.);
+        assert_eq!(text(&s), off);
+        let is_on = |s: &Daw| s.is_on(&s.model.borrow().project.tracks[0], target);
+        assert!(!is_on(&s));
+        s.seek(0.);
+        assert!(is_on(&s));
+    }
+    // The buttons leave it to the automation.
+    let before = s.model.borrow().project.clone();
+    s.mix(0, None, None, Some(false));
+    s.mix(0, None, None, Some(true));
+    s.toggle_insert(target, 0);
+    s.edit_send(target, 0, routing::SendEdit::Enable);
+    assert_project(&s.model.borrow().project, &before);
+
+    choose(&mut ui, "Room · Send level");
+    let level = AutomationTarget::SendLevel(bus);
+    s.edit("Draw", |m| {
+        let curve = m.project.tracks[0].curve_mut(level).unwrap();
+        curve.points = vec![
+            AutomationPoint { at: 0, value: 1. },
+            AutomationPoint { at: 10, value: 0. },
+        ];
+        Ok(())
+    });
+    ui.settle();
+    let knob = |s: &Daw| s.send_controls.borrow()[&(target, 0)].gain.get();
+    assert_eq!(knob(&s), 1.);
+    s.seek(1000.);
+    assert_eq!(knob(&s), 0.);
+    s.send_gain(target, 0, 0.7);
+    assert_eq!(knob(&s), 0.);
+    // The lines stay with the send when it goes elsewhere.
+    s.choose_send_destination(target, Some(0), 1);
+    assert_eq!(shown(&s), AutomationTarget::SendLevel(other));
+    let m = s.model.borrow();
+    let send = &m.project.tracks[0].routing.sends[0];
+    assert_eq!((send.target, send.gain), (other, 0.25));
+    assert_eq!(send.automation.level.points.len(), 2);
+    drop(m);
+    s.edit_send(target, 0, routing::SendEdit::Remove);
+    ui.settle();
+    assert!(ui.has("Automated value of Track 0"));
 }
 
 #[test]

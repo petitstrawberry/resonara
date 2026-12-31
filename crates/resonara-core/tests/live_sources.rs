@@ -99,6 +99,7 @@ fn every_region_edit_preserves_engine_controls_and_already_rendered_delay_tail()
             bypass: false,
             sidechain: None,
             automation: Default::default(),
+            bypass_automation: Default::default(),
         });
         let (mut playback, mut renderer) = Playback::new(&p, 48_000, 0, false).unwrap();
         let controls = playback.controls.clone();
@@ -280,6 +281,7 @@ fn mixed_graph_and_source_updates_publish_the_latest_complete_project() {
         bypass: false,
         sidechain: None,
         automation: Default::default(),
+        bypass_automation: Default::default(),
     });
     playback.update(&p).unwrap();
     let graph_controls = playback.controls.clone();
@@ -400,6 +402,7 @@ fn concurrent_graph_and_source_publication_keeps_transport_and_final_audio_consi
                 bypass: false,
                 sidechain: None,
                 automation: Default::default(),
+                bypass_automation: Default::default(),
             }];
             playback.update(&p).unwrap();
         }
@@ -412,6 +415,7 @@ fn concurrent_graph_and_source_publication_keeps_transport_and_final_audio_consi
         bypass: false,
         sidechain: None,
         automation: Default::default(),
+        bypass_automation: Default::default(),
     }];
     playback.update(&p).unwrap();
     p.tracks[0].clips[0].samples = Arc::new(vec![[0.75, -0.25]; 100_000]);

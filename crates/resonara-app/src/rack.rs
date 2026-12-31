@@ -4,6 +4,7 @@ use super::mixer::Place;
 use super::*;
 use crate::theme;
 use crate::widgets::{knob, lit};
+use resonara_core::AutomationTarget;
 use resonara_core::{Destination, InsertKind};
 
 /// Height of a slot in a channel strip, and the distance to the next one.
@@ -82,7 +83,7 @@ impl Daw {
         Menu::new(items).width(220.)
     }
 
-    fn insert_name(kind: &InsertKind) -> String {
+    pub(super) fn insert_name(kind: &InsertKind) -> String {
         match kind {
             InsertKind::Clap { plugin } => {
                 if resonara_core::plugins::is_available(plugin) {
@@ -327,6 +328,13 @@ impl Daw {
         insert: &resonara_core::Insert,
     ) -> AnyView {
         let name = Self::insert_name(&insert.kind);
+        let bypassed = match target {
+            RoutingTarget::Track(track) => self.is_on(
+                &project.tracks[track],
+                AutomationTarget::Bypass { insert: slot },
+            ),
+            _ => insert.bypass,
+        };
         let (open, moved, power) = (self.clone(), self.clone(), self.clone());
         let sidechain = self.clone();
         let mut help = format!("{name} · click to open, right-click for more");
@@ -339,7 +347,7 @@ impl Daw {
         AnyView::new(
             Self::strip_switched(
                 &name,
-                !insert.bypass,
+                !bypassed,
                 STRIP_WIDTH,
                 format!("Enable insert {} of {channel}", slot + 1),
                 move || power.toggle_insert(target, slot),
@@ -369,7 +377,17 @@ impl Daw {
         send: &resonara_core::Send,
     ) -> AnyView {
         let bus = project.bus(send.target).map_or("Missing", |bus| &bus.name);
-        let control = self.send_control(target, slot, send.gain);
+        let (gain, enabled) = match target {
+            RoutingTarget::Track(track) => {
+                let track = &project.tracks[track];
+                (
+                    self.value_now(track, AutomationTarget::SendLevel(send.target)),
+                    !self.is_on(track, AutomationTarget::SendMute(send.target)),
+                )
+            }
+            _ => (send.gain, send.enabled),
+        };
+        let control = self.send_control(target, slot, gain);
         let (open, change) = (self.clone(), self.clone());
         let (actions, picker) = (self.clone(), self.clone());
         let enable = self.clone();
@@ -378,7 +396,7 @@ impl Daw {
             row! {
                 Self::strip_switched(
                     bus,
-                    send.enabled,
+                    enabled,
                     STRIP_WIDTH - 20.,
                     format!("Enable send {} of {channel}", slot + 1),
                     move || enable.edit_send(target, slot, routing::SendEdit::Enable),

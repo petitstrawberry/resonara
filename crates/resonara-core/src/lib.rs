@@ -26,7 +26,8 @@ pub mod regions;
 pub use regions::{RegionCopy, RegionId};
 pub mod routing;
 pub use routing::{
-    Bus, BusId, BusKind, ChannelRouting, Destination, Insert, InsertKind, Send, SidechainSource,
+    Bus, BusId, BusKind, ChannelRouting, Destination, Insert, InsertKind, Send, SendAutomation,
+    SidechainSource,
 };
 mod region_edit;
 pub use region_edit::ClipEdit;
@@ -476,6 +477,8 @@ pub struct Controls {
     /// Live send levels, as f32 bits, in track-then-bus/send-slot order.
     /// Includes disabled slots; use Project::send_control_index off the audio thread.
     pub send_gains: Vec<AtomicU32>,
+    /// In the order of `send_gains`.
+    pub send_switches: Vec<AtomicBool>,
     /// Live insert bypass, in track-then-bus/insert-slot order.
     pub insert_bypasses: Vec<AtomicBool>,
     pub master: AtomicU32,
@@ -531,6 +534,11 @@ impl Controls {
                 .flat_map(|routing| &routing.sends)
                 .map(|send| AtomicU32::new(send.gain.to_bits()))
                 .collect(),
+            send_switches: p
+                .channel_routings()
+                .flat_map(|routing| &routing.sends)
+                .map(|send| AtomicBool::new(send.enabled))
+                .collect(),
             insert_bypasses: p
                 .channel_routings()
                 .flat_map(|routing| &routing.inserts)
@@ -579,7 +587,8 @@ pub struct Engine {
     heard_positions: Vec<f64>,
     block_mixers: Vec<graph::BlockMixer>,
     block_bus_mixers: Vec<graph::BlockMixer>,
-    block_send_gains: Vec<f32>,
+    /// The level of each send, and whether it is on.
+    block_sends: Vec<(f32, bool)>,
     block_insert_bypasses: Vec<bool>,
 }
 
@@ -591,7 +600,7 @@ pub(crate) struct RegionSources {
     clip_gains: Vec<Vec<f32>>,
     /// Per track; empty for audio tracks.
     notes: Vec<notes::NoteSchedule>,
-    moves: Vec<automation::Moves>,
+    moves: automation::Moves,
     parameters: automation::ParameterMoves,
     duration: u64,
 }
@@ -667,11 +676,7 @@ impl RegionSources {
                         .unwrap_or_default()
                 })
                 .collect(),
-            moves: project
-                .tracks
-                .iter()
-                .map(automation::Moves::prepare)
-                .collect(),
+            moves: automation::Moves::prepare(project),
             parameters: automation::ParameterMoves::prepare(project),
             duration: project.duration(),
         })
@@ -725,7 +730,7 @@ impl Engine {
             .channel_routings()
             .map(|routing| routing.sends.len())
             .sum();
-        if controls.send_gains.len() != sends {
+        if controls.send_gains.len() != sends || controls.send_switches.len() != sends {
             return Err("Send controls do not match project routing".into());
         }
         let graph = graph::CompiledGraph::compile_with_sends_at_rate(
@@ -776,7 +781,7 @@ impl Engine {
             heard_positions: vec![0.0; limits.quantum],
             block_mixers: vec![graph::BlockMixer::default(); p.tracks.len()],
             block_bus_mixers: vec![graph::BlockMixer::default(); p.buses.len()],
-            block_send_gains: vec![0.0; sends],
+            block_sends: vec![(0.0, false); sends],
             block_insert_bypasses: vec![false; inserts],
         })
     }
@@ -863,7 +868,9 @@ impl Engine {
         {
             *bypass = control.load(Ordering::Relaxed);
         }
-        self.graph.refresh_unavailable(&self.block_insert_bypasses);
+        let (bypasses, moves) = (&self.block_insert_bypasses, &self.sources.moves);
+        self.graph
+            .refresh_unavailable(|slot| bypasses[slot] && !moves.bypasses(slot));
     }
     /// Control thread requests a new position; DSP and GUI instances survive.
     pub fn request_seek(controls: &Controls, start: u64) {
@@ -903,7 +910,8 @@ impl Engine {
             .controls
             .tracks
             .iter()
-            .any(|m| m.solo.load(Ordering::Relaxed));
+            .zip(0..self.block_mixers.len())
+            .any(|(m, track)| m.solo.load(Ordering::Relaxed) && !self.sources.moves.solos(track));
         let master = f32::from_bits(self.controls.master.load(Ordering::Relaxed));
         let metronome_enabled = self.controls.metronome.load(Ordering::Relaxed);
         self.clock_only |= self.sources.duration == 0 && metronome_enabled;
@@ -985,11 +993,14 @@ impl Engine {
             if rendered > 0 {
                 for (index, mix) in self.block_mixers.iter_mut().enumerate() {
                     *mix = if let Some(control) = self.controls.tracks.get(index) {
+                        let muted = control.mute.load(Ordering::Relaxed);
+                        let soloed = control.solo.load(Ordering::Relaxed);
                         graph::BlockMixer {
                             gain: f32::from_bits(control.gain.load(Ordering::Relaxed)),
                             pan: f32::from_bits(control.pan.load(Ordering::Relaxed)),
-                            audible: !control.mute.load(Ordering::Relaxed)
-                                && (!solo || control.solo.load(Ordering::Relaxed)),
+                            audible: !muted && (!solo || soloed),
+                            mute: muted,
+                            solo: soloed,
                             peak: [0.0; 2],
                         }
                     } else {
@@ -1002,18 +1013,22 @@ impl Engine {
                             gain: f32::from_bits(control.gain.load(Ordering::Relaxed)),
                             pan: f32::from_bits(control.pan.load(Ordering::Relaxed)),
                             audible: !control.mute.load(Ordering::Relaxed),
-                            peak: [0.0; 2],
+                            ..Default::default()
                         }
                     } else {
                         graph::BlockMixer::default()
                     };
                 }
-                for (gain, control) in self
-                    .block_send_gains
-                    .iter_mut()
-                    .zip(&self.controls.send_gains)
-                {
-                    *gain = f32::from_bits(control.load(Ordering::Relaxed));
+                for (send, (gain, switch)) in self.block_sends.iter_mut().zip(
+                    self.controls
+                        .send_gains
+                        .iter()
+                        .zip(&self.controls.send_switches),
+                ) {
+                    *send = (
+                        f32::from_bits(gain.load(Ordering::Relaxed)),
+                        switch.load(Ordering::Relaxed),
+                    );
                 }
                 let clips = &self.sources.clips;
                 let interpolation_ends = &self.sources.clip_interpolation_ends;
@@ -1023,7 +1038,7 @@ impl Engine {
                     rendered,
                     &mut self.block_mixers,
                     &mut self.block_bus_mixers,
-                    &self.block_send_gains,
+                    &self.block_sends,
                     &self.block_insert_bypasses,
                     graph::NoteInput {
                         schedules: &self.sources.notes,
@@ -1033,7 +1048,8 @@ impl Engine {
                         playing: !monitoring,
                     },
                     automation::MoveInput {
-                        tracks: &self.sources.moves,
+                        moves: &self.sources.moves,
+                        solo,
                         from,
                         step: self.step,
                         wrapped,
