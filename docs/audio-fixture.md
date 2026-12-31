@@ -99,9 +99,7 @@ GUI frame rate, or a hard real-time guarantee.
 For the native UI workload, import this WAV once and duplicate the track to eight
 tracks. Test timeline scrolling, zoom, track selection, mixer changes and playback
 on the actual native window. Record which input actions completed and any stalls;
-do not infer frame rate from screenshots. Keeping shared clips in memory avoids
-unnecessarily writing repeated embedded audio into the current JSON project
-format. Media, exported mixes, screenshots and logs remain under ignored
+do not infer frame rate from screenshots. Media, exported mixes, screenshots and logs remain under ignored
 `artifacts/`; only attribution and test code are tracked.
 
 ## Earlier offline result before block-DAG integration (2026-10-01)

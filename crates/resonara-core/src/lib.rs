@@ -10,6 +10,7 @@ pub mod graph;
 pub mod live;
 pub mod midi_file;
 pub mod notes;
+pub mod package;
 pub mod pitch;
 pub mod plugins;
 pub use notes::{Instrument, LiveKeys, Note, NoteRegion};
@@ -38,8 +39,6 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Clip {
     /// Original source channel count. Internal mono samples are duplicated to L/R.
-    /// Older projects did not retain this information; conservatively show stereo.
-    #[serde(default = "default_source_channels")]
     pub source_channels: u16,
     pub start: u64,
     pub source_offset: usize,
@@ -47,9 +46,6 @@ pub struct Clip {
     pub samples: Arc<Vec<[f32; 2]>>,
     #[serde(default)]
     pub edit: ClipEdit,
-}
-fn default_source_channels() -> u16 {
-    2
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Track {
@@ -351,11 +347,9 @@ impl Project {
     }
     pub fn save(&self, path: &std::path::Path) -> Result<()> {
         use std::io::{BufWriter, Write};
-        self.validate()?;
         let tmp = path.with_extension("resonara.tmp");
-        // JSON emits tiny writes for embedded samples; batch them before file I/O.
         let mut file = BufWriter::with_capacity(256 * 1024, std::fs::File::create(&tmp)?);
-        serde_json::to_writer(&mut file, self)?;
+        self.write_package(&mut file)?;
         file.flush()?;
         file.get_ref().sync_all()?;
         drop(file);
@@ -363,12 +357,7 @@ impl Project {
         Ok(())
     }
     pub fn load(path: &std::path::Path) -> Result<Self> {
-        let p: Self = serde_json::from_reader(std::io::BufReader::with_capacity(
-            256 * 1024,
-            std::fs::File::open(path)?,
-        ))?;
-        p.validate()?;
-        Ok(p)
+        Self::read_package(std::io::BufReader::new(std::fs::File::open(path)?))
     }
     /// Export stereo 32-bit float samples.
     pub fn export_wav(&self, path: &std::path::Path) -> Result<()> {

@@ -2,6 +2,7 @@
 /artifacts/
 /build/
 /dist/
+*.resonara
 *.resonara.json
 
 /*.log

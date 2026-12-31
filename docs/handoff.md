@@ -18,7 +18,7 @@ cd resonara
 # Start without the generated demo
 ./scripts/dev cargo run --locked -p resonara -- --empty
 # Reopen a saved project
-./scripts/dev cargo run --locked -p resonara -- --project session.resonara.json
+./scripts/dev cargo run --locked -p resonara -- --project session.resonara
 ```
 
 ScarletUI is fetched from its pinned Git revision; no adjacent ScarletUI/SGFX

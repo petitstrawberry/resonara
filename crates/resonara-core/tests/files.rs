@@ -287,51 +287,6 @@ fn imported_channel_metadata_preserves_true_stereo_even_when_channels_match() {
 }
 
 #[test]
-fn legacy_projects_default_to_stereo_without_guessing_from_equal_samples() {
-    let d = Temp::new();
-    let p = Project {
-        tracks: vec![Track {
-            name: "known mono".into(),
-            clips: vec![Clip {
-                source_channels: 1,
-                edit: Default::default(),
-                start: 0,
-                source_offset: 0,
-                frames: 3,
-                samples: Arc::new(vec![[0.25; 2], [-0.5; 2], [0.125; 2]]),
-            }],
-            gain: 1.0,
-            pan: 0.0,
-            mute: false,
-            solo: false,
-            routing: resonara_core::ChannelRouting::default(),
-            instrument: None,
-            automation: vec![],
-        }],
-        master: 1.0,
-        ..Project::default()
-    };
-    let mut legacy = serde_json::to_value(&p).unwrap();
-    legacy["tracks"][0]["clips"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("source_channels");
-    let path = d.0.join("legacy.json");
-    std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
-    let loaded = Project::load(&path).unwrap();
-    assert_eq!(loaded.tracks[0].clips[0].source_channels, 2);
-    assert_eq!(
-        loaded.tracks[0].clips[0].samples,
-        p.tracks[0].clips[0].samples
-    );
-    let mut old_audio = [0.0; 6];
-    let mut new_audio = [0.0; 6];
-    Engine::new(&p, Arc::new(Controls::new(&p)), 48000, 0).render(&mut old_audio, 2);
-    Engine::new(&loaded, Arc::new(Controls::new(&loaded)), 48000, 0).render(&mut new_audio, 2);
-    assert_eq!(old_audio, new_audio);
-}
-
-#[test]
 fn validation_rejects_invalid_channels_and_mono_metadata_that_hides_stereo_audio() {
     let mut p = Project::demo();
     for channels in [0, 3, u16::MAX] {

@@ -219,21 +219,25 @@ impl Daw {
                 line(),
                 Self::readout(
                     name("Tempo"),
+                    self.keeps_space(
                     Self::display_field(self.tempo_input.clone(), move || tempo.submit_tempo())
                         .frame(52., 22.)
                         .accessibility_label("Tempo")
                         .help("Beats per minute, from 20 to 400"),
+                    ),
                     52.,
                 ),
                 line(),
                 Self::readout(
                     name("Signature"),
+                    self.keeps_space(
                     Self::display_field(self.signature_input.clone(), move || {
                         signature.submit_signature()
                     })
                     .frame(56., 22.)
                     .accessibility_label("Time signature")
                     .help("Time signature, such as 4/4 or 6/8"),
+                    ),
                     56.,
                 )
             }

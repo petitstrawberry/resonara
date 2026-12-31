@@ -16,7 +16,7 @@ ScarletUIはGit revision `042f300d04454330155f63d6dfc3c94d8e7c0a97` に固定し
 # 空の新規プロジェクト（Master 0 dB）
 ./scripts/dev cargo run --locked --release -p resonara
 # 保存済みプロジェクト
-./scripts/dev cargo run --locked -p resonara -- --project session.resonara.json
+./scripts/dev cargo run --locked -p resonara -- --project session.resonara
 ```
 
 `scripts/dev` はPATH上の `nix` を使います。別のNix実行ファイルやnix-portable用ラッパーを使う場合は `RESONARA_NIX=/path/to/nix-wrapper ./scripts/dev ...` を指定できます。ラッパーは通常の`nix`と同じ引数を受け取ってください。Cargoのキャッシュ・出力先は `CARGO_HOME`・`CARGO_TARGET_DIR` で任意に設定できます。`nix develop` でも開発できます。flakeはboxcraftと共有開発環境を参考に、Scarlet RustとNixpkgsを固定しています。LinuxではALSA、Vulkan/Mesa、X11/Wayland、フォントを用意し、CPALがALSAを使います。macOSではCPALがCoreAudio、ScarletUI/SGFXがネイティブウィンドウとGPUを使います。

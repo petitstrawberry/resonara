@@ -281,6 +281,10 @@ struct Daw {
     view_start: State<f64>,
     view_span: State<f64>,
     focus: State<bool>,
+    /// Whether Space plays, whichever button has the focus.
+    space_plays: Rc<Cell<bool>>,
+    /// Space is held after it played or stopped.
+    space_held: Rc<Cell<bool>>,
     window_id: Rc<Cell<Option<WindowId>>>,
     close_after_save: Rc<Cell<bool>>,
     open_after_save: Rc<Cell<bool>>,
@@ -416,6 +420,8 @@ impl Daw {
             view_start: state(21, 0.),
             view_span: state(22, span),
             focus: state(23, false),
+            space_plays: Rc::new(Cell::new(true)),
+            space_held: Rc::default(),
             window_id: Rc::new(Cell::new(None)),
             close_after_save: Rc::new(Cell::new(false)),
             open_after_save: Rc::new(Cell::new(false)),
@@ -1666,7 +1672,7 @@ impl Daw {
                 .unwrap_or_else(|| {
                     (
                         std::env::current_dir().unwrap_or_default(),
-                        "session.resonara.json".into(),
+                        "session.resonara".into(),
                     )
                 })
         } else {
@@ -1712,7 +1718,7 @@ impl Daw {
                         .map(|e| (*e).into())
                         .collect(),
                     FileAction::Export => vec!["wav".into()],
-                    _ => vec!["json".into()],
+                    _ => vec![resonara_core::package::EXTENSION.into()],
                 },
             }];
             self.model.borrow_mut().picker = Some((action, options.show(owner)));
@@ -1759,11 +1765,7 @@ impl Daw {
                             .is_some_and(|e| e.eq_ignore_ascii_case("wav")),
                         ".wav",
                     ),
-                    _ => (
-                        path.extension()
-                            .is_some_and(|e| e.eq_ignore_ascii_case("json")),
-                        ".json",
-                    ),
+                    _ => (resonara_core::package::supported_path(&path), ".resonara"),
                 };
                 if !path.is_absolute() || path.is_dir() || !supported {
                     self.picker_failed(format!("Choose an absolute {kind} file path"));
@@ -1805,7 +1807,9 @@ impl Daw {
                                 FileAction::Import => {
                                     resonara_core::audio::supported_path(&e.path())
                                 }
-                                FileAction::Open => name.ends_with(".json"),
+                                FileAction::Open => {
+                                    resonara_core::package::supported_path(&e.path())
+                                }
                                 _ => true,
                             };
                         if !allowed || name.starts_with('.') {
@@ -1856,6 +1860,14 @@ impl Daw {
             self.read_directory();
             return;
         }
+        let path = if action == FileAction::Save && !resonara_core::package::supported_path(&path) {
+            let mut name = path.into_os_string();
+            name.push(".");
+            name.push(resonara_core::package::EXTENSION);
+            PathBuf::from(name)
+        } else {
+            path
+        };
         if matches!(action, FileAction::Save | FileAction::Export) && path.exists() && !overwrite {
             self.dialog_error.set("This file already exists. Click Replace file to overwrite it, or choose another name.".into());
             return;
@@ -2588,8 +2600,8 @@ fn smoke() -> Result<()> {
             bypass_automation: Default::default(),
         });
     }
-    p.save(&dir.join("smoke.resonara.json"))?;
-    let mut p = Project::load(&dir.join("smoke.resonara.json"))?;
+    p.save(&dir.join("smoke.resonara"))?;
+    let mut p = Project::load(&dir.join("smoke.resonara"))?;
     p.export_wav(&dir.join("smoke.wav"))?;
     let mut a = Audio::start(&p, 0)?;
     let transport = a.controls.position.clone();
