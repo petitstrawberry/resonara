@@ -17,7 +17,7 @@ mod ui_tests;
 mod wave;
 mod widgets;
 mod workbench;
-use resonara_core::{BusId, BusKind};
+use resonara_core::{BusId, BusKind, ExportFormat, SampleDepth};
 use routing::{RoutingMenu, RoutingTarget};
 use workbench::{RulerDrag, TrackMenu};
 
@@ -88,6 +88,7 @@ enum Dialog {
     None,
     File(FileAction),
     Native(FileAction),
+    ExportFormat,
     ConfirmOpen,
     ConfirmClose,
     Help,
@@ -145,6 +146,8 @@ struct IoResult {
     path: PathBuf,
     version: u64,
     result: std::result::Result<Option<Project>, String>,
+    format: ExportFormat,
+    clipped: u64,
 }
 struct Model {
     project: Project,
@@ -211,6 +214,8 @@ struct Daw {
     master_peak: State<meter::StereoMeter>,
     master_meter: State<String>,
     dialog: State<Dialog>,
+    export_depth: State<SampleDepth>,
+    export_dither: State<bool>,
     path: State<String>,
     filename: State<String>,
     files: State<Vec<FileEntry>>,
@@ -348,6 +353,8 @@ impl Daw {
             master_peak: state(25, meter::StereoMeter::default()),
             master_meter: state(28, meter::StereoMeter::default().summary()),
             dialog: state(11, Dialog::None),
+            export_depth: state(58, ExportFormat::default().depth),
+            export_dither: state(59, ExportFormat::default().dither),
             path: state(12, String::new()),
             filename: state(13, String::new()),
             files: state(14, vec![]),
@@ -1830,6 +1837,7 @@ impl Daw {
         }
         let project = m.project.clone();
         let version = m.version;
+        let format = self.export_format();
         let (tx, rx) = mpsc::channel();
         m.io = Some(rx);
         self.status.set(
@@ -1845,6 +1853,7 @@ impl Daw {
         drop(m);
         self.changed();
         std::thread::spawn(move || {
+            let mut clipped = 0;
             let r: Result<Option<Project>> = (|| match action {
                 FileAction::Import => {
                     let mut p = project;
@@ -1857,7 +1866,7 @@ impl Daw {
                     Ok(None)
                 }
                 FileAction::Export => {
-                    project.export_wav(&path)?;
+                    clipped = project.export(&path, format)?;
                     Ok(None)
                 }
             })();
@@ -1865,6 +1874,8 @@ impl Daw {
                 action,
                 path,
                 version,
+                format,
+                clipped,
                 result: r.map_err(|e| e.to_string()),
             });
         });
@@ -1922,14 +1933,22 @@ impl Daw {
                     m.saved_version = out.version;
                 }
                 let done = match out.action {
-                    FileAction::Import => "Audio imported",
-                    FileAction::Open => "Project opened",
-                    FileAction::Save => "Project saved",
-                    FileAction::Export => "Stereo 32-bit float WAV exported",
+                    FileAction::Import => "Audio imported".into(),
+                    FileAction::Open => "Project opened".into(),
+                    FileAction::Save => "Project saved".into(),
+                    FileAction::Export => {
+                        format!("{} WAV exported", dialogs::depth_name(out.format.depth))
+                    }
                 };
                 self.status.set(format!("{done} · {}", out.path.display()));
                 let name = out.path.file_name().unwrap_or_default();
                 self.succeed(format!("{done} · {}", name.to_string_lossy()));
+                if out.clipped > 0 {
+                    self.warn(format!(
+                        "The mix is above 0 dBFS: {} samples were clipped",
+                        out.clipped
+                    ));
+                }
                 if out.action == FileAction::Save && self.close_after_save.replace(false) {
                     scarlet_ui::dismiss_window("resonara");
                 }
@@ -2038,7 +2057,7 @@ impl Daw {
                 }
                 KeyCode::Char('o' | 'O') => self.request_open(),
                 KeyCode::Char('i' | 'I') => self.open_dialog(FileAction::Import),
-                KeyCode::Char('b' | 'B') => self.open_dialog(FileAction::Export),
+                KeyCode::Char('b' | 'B') => self.dialog_for_export(),
                 KeyCode::Char('z' | 'Z') => self.undo(modifiers.shift),
                 KeyCode::Char('y' | 'Y') => self.undo(true),
                 KeyCode::Char('d' | 'D') => self.duplicate(),

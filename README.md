@@ -59,7 +59,7 @@ macOSでは `result/Applications/Resonara.app`、Linuxでは `result/bin/resonar
 - トラックとMasterのメーターは実際の左右信号を別々に表示。Masterはトラックのピーク値を足すのではなく、合成した音声のMaster gain適用後・クリップ前を測定。数値へホバーするとL/Rの詳細を確認でき、ピーク保持・クリップ表示は時間経過と再生開始でリセット。
 - トラックヘッダーのドラッグで並べ替え。右クリック（MacはControlクリックも可）でAdd/Duplicate/Delete。トラック欄の余白ではAdd、左上の＋でも空トラックを追加。インスペクターは選択内容のプロパティを表示。Gain目盛りのクリックで正確な値へ設定可能。リージョン削除、Undo/Redoに対応。Undoは直近100編集で、ミキサー変更も対象。スライダードラッグはひとつの編集として扱う。
 - Open/終了時には未保存変更を確認。インポート・読込・保存・書出しはワーカースレッドで処理し、処理中の競合する編集を防止。Import・Save・Export中も再生は継続します。Openで別プロジェクトへ置き換えるときは停止します。
-- Save projectは音声データを含むJSON形式。元音声ファイルを移動してもOpenできる。JSONの読み書きは256KiBのバッファを使用し、保存はflush・同期後に一時ファイルを置換する。Export WAVは48kHz（読込プロジェクトのレート）、ステレオ32bit floatで全体を書き出す。Mute/Solo/Masterを反映し、±1にクリップ。
+- Save projectは音声データを含むJSON形式。元音声ファイルを移動してもOpenできる。JSONの読み書きは256KiBのバッファを使用し、保存はflush・同期後に一時ファイルを置換する。Export WAVは48kHz（読込プロジェクトのレート）のステレオで全体を書き出し、16bit・24bit・32bit floatから選べる。Mute/Solo/Masterを反映する。16/24bitはディザの有無を選べ、0 dBFSを超えたサンプルはクリップして数を知らせる。32bit floatは0 dBFSを超えたレベルもそのまま残す。
 
 Ctrl/Cmd＋IでImport、OでOpen、SでSave、BでExport、DでトラックのDuplicate、Rでリージョンのリピート、Tで再生ヘッド位置のSplit、ZでUndo、Shift＋ZでRedo。空いた場所のドラッグでリージョンを囲んで選択し、Shift＋クリックで追加、Option/Alt＋ドラッグでコピーします。Ctrl/Cmdを押している間はポインターが2つ目のツール（初期値はハサミ）になります。ルーラーの上側はドラッグでサイクル範囲を設定し、クリックでオン・オフを切り替えます。テキスト入力中は編集ショートカットが誤発火しないように分離しています。その他の操作はヘッダー右の「⋯」→Keyboard and editingから確認できます。
 

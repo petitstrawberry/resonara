@@ -101,6 +101,9 @@ Explicit graphs choose their own gates/taps. In particular, old runtime graphs
 with a send after an insert and before `TrackFader` may carry stored DSP tails
 unless the caller adds `TrackGate`. Intermediate audio is not clipped. Only final
 device output applies master gain and the existing output clamp/mono mapping.
+Exports apply the master gain without the clamp: float files keep levels above
+full scale, 16- and 24-bit files are cut there and report the number of samples.
+Their rounding has triangular dither unless `ExportFormat::dither` is off.
 
 `OnePole` uses `y = (1 - coefficient) * input + coefficient * previous`, with
 independent stereo state. `Delay` is an explicit feed-forward sample delay with

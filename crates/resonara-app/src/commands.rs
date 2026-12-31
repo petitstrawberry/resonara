@@ -188,7 +188,7 @@ impl Daw {
             Command::Save => self.save(),
             Command::SaveAs => self.open_dialog(FileAction::Save),
             Command::Import => self.open_dialog(FileAction::Import),
-            Command::Export => self.open_dialog(FileAction::Export),
+            Command::Export => self.dialog_for_export(),
             Command::Undo => self.undo(false),
             Command::Redo => self.undo(true),
             Command::Split => self.split(),

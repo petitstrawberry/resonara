@@ -97,7 +97,7 @@ impl Daw {
             FileAction::Export => (
                 "Export mixdown",
                 "Export",
-                "A stereo 32-bit float WAV at the project rate, with mute, solo and master",
+                "A stereo WAV at the project rate, with mute, solo and master",
             ),
         };
         let width = 640.;
@@ -189,6 +189,55 @@ impl Daw {
                 ),
             ],
             width,
+        ))
+    }
+
+    pub(super) fn export_format(&self) -> ExportFormat {
+        ExportFormat {
+            depth: self.export_depth.get(),
+            dither: self.export_dither.get(),
+        }
+    }
+
+    /// Choose the samples of the file, then its place.
+    pub(super) fn dialog_for_export(&self) {
+        if !self.busy() {
+            self.dialog.set(Dialog::ExportFormat);
+        }
+    }
+
+    fn export_format_sheet(&self) -> AnyView {
+        let refresh = self.clone();
+        let mut depth = Picker::new(self.export_depth.clone()).style(PickerStyle::Segmented);
+        for option in [SampleDepth::Int16, SampleDepth::Int24, SampleDepth::Float32] {
+            depth = depth.option(option, depth_name(option));
+        }
+        let float = self.export_depth.get() == SampleDepth::Float32;
+        fn row(name: &str, control: impl View + Clone + 'static) -> Box<dyn View> {
+            Box::new(row! { theme::label(name), Spacer::new(), control }.frame_width(SHEET - 48.))
+        }
+        let mut content = vec![row("Samples", depth.on_change(move |_| refresh.changed()))];
+        if !float {
+            content.push(row(
+                "Dither",
+                Toggle::new(self.export_dither.clone())
+                    .help("Add noise of one step, so quiet sounds fade instead of breaking up")
+                    .accessibility_label("Dither"),
+            ));
+        }
+        AnyView::new(sheet(
+            "Export mixdown",
+            if float {
+                "Keeps every level, also above 0 dBFS. For more work on the mix"
+            } else {
+                "Levels above 0 dBFS are clipped. Dither once, in the last export"
+            },
+            content,
+            vec![
+                self.dialog_button("Cancel", |s| s.close_dialog(), false),
+                self.dialog_button("Choose file…", |s| s.open_dialog(FileAction::Export), true),
+            ],
+            SHEET,
         ))
     }
 
@@ -651,6 +700,7 @@ impl Daw {
         let (value, level, picker, editor) =
             (self.clone(), self.clone(), self.clone(), self.clone());
         let working = self.clone();
+        let export = self.clone();
         let close = self.clone();
         AnyView::new(
             content
@@ -668,6 +718,11 @@ impl Daw {
                     move || help.help_sheet(),
                 )
                 .presentation_label("Keyboard and editing")
+                .sheet(
+                    self.dialog_matches(|d| matches!(d, Dialog::ExportFormat)),
+                    move || export.export_format_sheet(),
+                )
+                .presentation_label("Export mixdown")
                 .sheet(
                     self.dialog_matches(|d| matches!(d, Dialog::Native(_))),
                     move || native.native_sheet(),
@@ -701,6 +756,14 @@ impl Daw {
                 .presentation_label("Working")
                 .toasts(self.toasts.clone()),
         )
+    }
+}
+
+pub(super) fn depth_name(depth: SampleDepth) -> &'static str {
+    match depth {
+        SampleDepth::Int16 => "16-bit",
+        SampleDepth::Int24 => "24-bit",
+        SampleDepth::Float32 => "32-bit float",
     }
 }
 

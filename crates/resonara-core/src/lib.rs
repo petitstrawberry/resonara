@@ -15,6 +15,8 @@ pub mod plugins;
 pub use notes::{Instrument, LiveKeys, Note, NoteRegion};
 pub use plugins::{ClapInsert, ClapParameter};
 pub use resonara_clap::{PluginOwner, WindowChoice};
+pub mod export;
+pub use export::{ExportFormat, SampleDepth};
 pub mod cycle;
 pub use cycle::{Cycle, CycleControl};
 pub mod regions;
@@ -359,24 +361,23 @@ impl Project {
         p.validate()?;
         Ok(p)
     }
+    /// Export stereo 32-bit float samples.
     pub fn export_wav(&self, path: &std::path::Path) -> Result<()> {
+        self.export(path, ExportFormat::FLOAT).map(|_| ())
+    }
+    /// Export a stereo WAV at the project rate. Returns how many samples were
+    /// above full scale and had to be cut, which float samples never are.
+    pub fn export(&self, path: &std::path::Path, format: ExportFormat) -> Result<u64> {
         self.validate()?;
         let controls = Arc::new(Controls::new(self));
         let mut engine = Engine::try_new(self, controls, self.sample_rate, 0)?;
+        engine.limits_output = false;
         if engine.graph_info().unavailable_plugins > 0 {
             return Err(
                 "Cannot export: an active CLAP plug-in is unavailable or incompatible".into(),
             );
         }
-        let mut writer = hound::WavWriter::create(
-            path,
-            hound::WavSpec {
-                channels: 2,
-                sample_rate: self.sample_rate,
-                bits_per_sample: 32,
-                sample_format: hound::SampleFormat::Float,
-            },
-        )?;
+        let mut writer = export::Writer::create(path, self.sample_rate, format)?;
         let mut block = [0f32; 1024];
         // The compensated paths start late: leave that beginning out.
         let mut late = engine.graph_info().latency;
@@ -390,12 +391,11 @@ impl Project {
             let skipped = late.min(frames);
             late -= skipped;
             for s in &block[skipped * 2..frames * 2] {
-                writer.write_sample(*s)?;
+                writer.write(*s)?;
             }
             remaining -= (frames - skipped) as u64;
         }
-        writer.finalize()?;
-        Ok(())
+        writer.finish()
     }
     pub fn demo() -> Self {
         let mut p = Self::default();
@@ -561,6 +561,8 @@ pub struct Engine {
     metronome: metronome::Metronome,
     graph: graph::CompiledGraph,
     faulted: bool,
+    /// Devices get at most full scale. Exports see what is above it.
+    limits_output: bool,
     /// Frames left to render while stopped, so that released keys fade out.
     monitor: u64,
     device_rate: u32,
@@ -738,6 +740,7 @@ impl Engine {
             metronome: metronome::Metronome::new(p, device_rate),
             graph,
             faulted: false,
+            limits_output: true,
             monitor: 0,
             device_rate,
             positions: vec![0.0; limits.quantum],
@@ -1096,7 +1099,11 @@ impl Engine {
                     let safe = if self.faulted {
                         0.0
                     } else if scaled.is_finite() {
-                        scaled.clamp(-1.0, 1.0)
+                        if self.limits_output {
+                            scaled.clamp(-1.0, 1.0)
+                        } else {
+                            scaled
+                        }
                     } else {
                         self.faulted = true;
                         self.controls.error.store(true, Ordering::Relaxed);

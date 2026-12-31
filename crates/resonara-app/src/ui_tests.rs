@@ -1054,6 +1054,43 @@ fn deleting_offers_to_undo_and_the_offer_ends_with_the_next_edit() {
 }
 
 #[test]
+fn an_export_asks_for_its_samples_first_and_tells_what_it_clipped() {
+    use commands::Command;
+    let temp = Temp::new();
+    let s = Daw::new(project());
+    let mut ui = Screen::new(&s, WIDE);
+    s.run_command(Command::Export);
+    ui.settle();
+    assert!(ui.has("Dither"));
+    ui.click("32-bit float");
+    ui.settle();
+    assert!(!ui.has("Dither"));
+    ui.click("16-bit");
+    ui.settle();
+    assert!(ui.has("Dither"));
+    ui.click("Choose file…");
+    assert!(matches!(
+        s.dialog.get(),
+        Dialog::File(FileAction::Export) | Dialog::Native(FileAction::Export)
+    ));
+    let path = temp.0.join("mix.wav");
+    tests::submit(&s, FileAction::Export, &path);
+    finish_io(&s);
+    let bits = u16::from_le_bytes(std::fs::read(&path).unwrap()[34..36].try_into().unwrap());
+    assert_eq!(bits, 16);
+    assert_eq!(s.toasts.get().len(), 1);
+
+    let mut loud = project();
+    for clip in &mut loud.tracks[0].clips {
+        clip.samples = std::sync::Arc::new(vec![[4.; 2]; clip.samples.len()]);
+    }
+    let s = Daw::new(loud);
+    tests::submit(&s, FileAction::Export, &temp.0.join("loud.wav"));
+    finish_io(&s);
+    assert_eq!(s.toasts.get().len(), 2);
+}
+
+#[test]
 fn commands_of_the_menu_bar_reach_the_application() {
     use commands::Command;
     let s = Daw::new(project());
