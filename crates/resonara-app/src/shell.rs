@@ -1,5 +1,5 @@
-//! The frame of the window: the header with the transport, the panels of the
-//! work area and the status line.
+//! The frame of the window: the header with the transport and the panels of the
+//! work area.
 use super::*;
 use crate::theme::{self, GAP};
 use crate::widgets::lit;
@@ -18,9 +18,9 @@ const HEADER_END_NARROW: f32 = 232.;
 const NARROW: f32 = 1160.;
 
 impl Daw {
-    /// Height of the work area between the header and the status line.
+    /// Height of the work area below the header.
     pub(super) fn workspace_height(&self) -> f32 {
-        (self.size.get().height - HEADER_BAR - theme::STATUS - 4. * GAP).max(320.)
+        (self.size.get().height - HEADER_BAR - 3. * GAP).max(320.)
     }
 
     /// A flat button with an icon, as in a tool bar.
@@ -268,8 +268,10 @@ impl Daw {
                         item(commands::Command::Export, "Export mixdown…", "⌘E"),
                         MenuItemContent::separator(),
                         item(commands::Command::Help, "Keyboard and editing", ""),
+                        MenuItemContent::separator(),
+                        MenuItemContent::new(menu.project_facts()).enabled(false),
                     ])
-                    .width(230.)
+                    .width(250.)
                 })
                 .help("Open, export and help")
                 .accessibility_label("Project menu"),
@@ -344,38 +346,16 @@ impl Daw {
         ))
     }
 
-    pub(super) fn status_line(&self) -> AnyView {
-        let m = self.model.borrow();
-        let format = self.time_format.get();
-        let duration = m.project.duration() as f64 / m.project.sample_rate as f64;
-        let length = format.duration(
-            duration,
-            m.project.tempo,
-            m.project.sample_rate,
-            m.project.time_signature,
+    /// The length and the audio format of the project.
+    fn project_facts(&self) -> String {
+        let project = &self.model.borrow().project;
+        let length = self.time_format.get().duration(
+            project.duration() as f64 / project.sample_rate as f64,
+            project.tempo,
+            project.sample_rate,
+            project.time_signature,
         );
-        let busy = m.io.is_some() || m.picker.is_some();
-        let rate = m.project.sample_rate;
-        drop(m);
-        let working: AnyView = if busy {
-            AnyView::new(row! { Spinner::new().size(12.), theme::caption("Working…") }.spacing(6.))
-        } else {
-            AnyView::new(Spacer::new().frame(0., 0.))
-        };
-        AnyView::new(
-            row! {
-                Text::from_state(self.status.clone())
-                    .font_size(11.)
-                    .tone(TextTone::Secondary),
-                Spacer::new(),
-                working,
-                theme::caption(format!("Length {length}")),
-                theme::caption(format!("{rate} Hz · Stereo"))
-            }
-            .spacing(14.)
-            .padding_insets(EdgeInsets::new(6., 0., 6., 0.))
-            .frame_height(theme::STATUS),
-        )
+        format!("{length} · {} Hz stereo", project.sample_rate)
     }
 
     /// The inspector beside the arrangement and the shared lower pane.
@@ -424,7 +404,7 @@ impl Daw {
     pub(super) fn workspace(&self) -> AnyView {
         let size = self.size.get();
         AnyView::new(
-            vstack! { self.header(), self.work_area(), self.status_line() }
+            vstack! { self.header(), self.work_area() }
                 .spacing(GAP)
                 .padding(GAP)
                 .frame(size.width, size.height)

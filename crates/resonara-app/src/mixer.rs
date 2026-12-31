@@ -7,6 +7,39 @@ use crate::widgets::{fader::GainFader, knob, lit};
 const KNOB: f32 = 28.;
 const MIN_FADER: f32 = 112.;
 
+/// The peak of a meter as a number, with both sides in its tooltip.
+#[derive(Clone)]
+struct PeakReadout {
+    text: State<String>,
+    peak: State<meter::StereoMeter>,
+    master: bool,
+}
+
+impl View for PeakReadout {
+    fn create_element(&self) -> Box<dyn scarlet_ui::Element> {
+        Box::new(scarlet_ui::ComponentElement::new_with_builder(
+            self.clone(),
+            |view| {
+                Box::new(
+                    Text::new(view.text.get())
+                        .font_size(9.)
+                        .monospaced_digits()
+                        .tone(TextTone::Secondary)
+                        .help(view.peak.get().detail(view.master)),
+                )
+            },
+        ))
+    }
+
+    fn listenables(&self) -> Vec<&dyn Listenable> {
+        vec![&self.text]
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
 impl Daw {
     /// What a gesture on a mixer control does at its beginning and end: the
     /// changes in between become one step of the history.
@@ -77,8 +110,6 @@ impl Daw {
                     .frame(28., 22.),
             ));
         }
-        let peak = c.peak.clone();
-        let meter_status = self.status.clone();
         AnyView::new(
             vstack! {
                 HStack::new(switches).spacing(6.),
@@ -109,11 +140,11 @@ impl Daw {
                 )
                 .height(fader_height),
                 theme::digits(theme::db(gain_value), 11.),
-                Text::from_state(c.meter.clone())
-                    .font_size(9.)
-                    .monospaced_digits()
-                    .tone(TextTone::Secondary)
-                    .on_hover(move || meter_status.set(peak.get().detail(false)))
+                PeakReadout {
+ text: c.meter.clone(),
+ peak: c.peak.clone(),
+ master: false,
+ }
             }
             .spacing(4.)
             .alignment(Alignment::Center),
@@ -225,8 +256,6 @@ impl Daw {
     fn master_strip(&self, fader_height: f32, height: f32) -> AnyView {
         let master = self.clone();
         let gain = self.model.borrow().project.master;
-        let status = self.status.clone();
-        let peak = self.master_peak.clone();
         Self::strip_card(
             vstack! {
                 vstack! {
@@ -245,11 +274,11 @@ impl Daw {
                 )
                 .height(fader_height),
                 theme::digits(theme::db(gain), 11.),
-                Text::from_state(self.master_meter.clone())
-                    .font_size(9.)
-                    .monospaced_digits()
-                    .tone(TextTone::Secondary)
-                    .on_hover(move || status.set(peak.get().detail(true)))
+                PeakReadout {
+ text: self.master_meter.clone(),
+ peak: self.master_peak.clone(),
+ master: true,
+ }
             }
             .spacing(4.)
             .alignment(Alignment::Center),

@@ -29,8 +29,6 @@ pub const PANEL_RADIUS: f32 = 10.;
 pub const CONTROL_RADIUS: f32 = 6.;
 /// Height of the compact controls of the tool bars.
 pub const CONTROL_HEIGHT: f32 = 28.;
-/// Height of the status line at the bottom of the window.
-pub const STATUS: f32 = 26.;
 
 /// The color of a track, by its position.
 pub fn track_color(index: usize) -> SystemColor {

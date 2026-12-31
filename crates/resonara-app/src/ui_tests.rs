@@ -392,7 +392,7 @@ fn faders_and_knobs_line_up_across_the_channels_at_every_size() {
                 );
                 assert!((fader.bounds.size.height - s.mixer_fader_height()).abs() < 0.01);
                 let bottom = fader.bounds.origin.y + fader.bounds.size.height;
-                assert!(bottom <= size.height - theme::STATUS, "{size:?} {bottom}");
+                assert!(bottom <= size.height - theme::GAP, "{size:?} {bottom}");
             }
             for fader in &faders[2..] {
                 assert!((fader.bounds.origin.y - faders[1].bounds.origin.y).abs() < 0.01);
@@ -1017,4 +1017,29 @@ fn a_selection_in_the_waveform_is_copied_from_its_menu_and_pasted() {
     let clips = &m.project.tracks[0].clips;
     assert_eq!((clips.len(), clips[1].start), (2, 16000));
     assert_eq!(clips[1].frames, range.len());
+}
+
+#[test]
+fn an_insert_that_is_not_installed_is_told_when_playback_starts() {
+    let s = Daw::new(project());
+    s.add_insert(
+        RoutingTarget::Track(0),
+        resonara_core::InsertKind::Clap {
+            plugin: resonara_core::ClapInsert {
+                library: "missing.clap".into(),
+                plugin_id: "org.example.missing".into(),
+                name: "Missing effect".into(),
+                parameters: vec![],
+                state: vec![],
+            },
+        },
+    );
+    s.play();
+    let toasts = s.toasts.get();
+    assert!(
+        toasts
+            .iter()
+            .any(|toast| toast.text().contains("not installed"))
+    );
+    s.stop_audio(true);
 }

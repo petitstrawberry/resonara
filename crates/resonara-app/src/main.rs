@@ -712,8 +712,8 @@ impl Daw {
                 } else {
                     m.undo.push(item);
                 }
-                self.status.set(format!("Could not restore edit: {error}"));
                 drop(m);
+                self.fail(format!("Could not restore edit: {error}"));
                 self.refresh(true);
                 return;
             }
@@ -844,6 +844,11 @@ impl Daw {
                     a.device
                 )
             });
+            if missing > 0 {
+                self.warn(format!(
+                    "{missing} CLAP insert(s) are not installed and are bypassed"
+                ));
+            }
             m.audio = Some(a);
             self.playhead
                 .set(start as f64 / m.project.sample_rate as f64);
@@ -1040,7 +1045,7 @@ impl Daw {
         let at = match self.seconds(&self.cursor.get()) {
             Ok(v) => v,
             Err(e) => {
-                self.status.set(e.to_string());
+                self.fail(e.to_string());
                 return;
             }
         };
@@ -1055,7 +1060,7 @@ impl Daw {
     }
     fn duplicate(&self) {
         if self.model.borrow().selected_bus.is_some() {
-            self.status.set("Select an audio track to duplicate".into());
+            self.fail("Select an audio track to duplicate");
             return;
         }
         self.edit("Duplicate track", |m| {
@@ -1272,7 +1277,7 @@ impl Daw {
                     c.frames.saturating_sub(1) as i64,
                 );
                 if let Err(error) = c.resize_relative(diff, c.frames as i64) {
-                    self.status.set(format!("Could not trim region: {error}"));
+                    self.fail(format!("Could not trim region: {error}"));
                 }
             }
             DragMode::Right => {
@@ -1286,7 +1291,7 @@ impl Daw {
                 };
                 let length = (wanted - c.start as i64).clamp(1, maximum as i64);
                 if let Err(error) = c.resize_relative(0, length) {
-                    self.status.set(format!("Could not trim region: {error}"));
+                    self.fail(format!("Could not trim region: {error}"));
                 }
             }
         }
@@ -1321,7 +1326,7 @@ impl Daw {
                     ),
                     Err(error) => {
                         Self::restore(&mut m, d.before);
-                        self.status.set(format!("Could not edit region: {error}"));
+                        self.fail(format!("Could not edit region: {error}"));
                     }
                 }
             }
@@ -2059,14 +2064,11 @@ impl Daw {
         }
         if (ended && self.ruler_drag.borrow().is_none()) || failure {
             self.finish_audio(false, !failure);
-            self.status.set(
-                if failure {
-                    "Audio processing or device error. Check inserts and the output device, then press Play to retry."
-                } else {
-                    "Playback complete"
-                }
-                .into(),
-            );
+            if failure {
+                self.fail("Audio processing or device error. Check inserts and the output device, then press Play to retry.");
+            } else {
+                self.status.set("Playback complete".into());
+            }
         }
     }
 }

@@ -249,8 +249,7 @@ impl Daw {
                 let _ = tx.send(output);
             });
         if let Err(error) = worker {
-            self.status
-                .set(format!("Could not start region processing: {error}"));
+            self.fail(format!("Could not start region processing: {error}"));
             return;
         }
         *self.region_job.borrow_mut() = Some(RegionJob {
@@ -306,8 +305,7 @@ impl Daw {
         };
         let job = self.region_job.borrow_mut().take().unwrap();
         if !job.matches(&self.model.borrow()) {
-            self.status
-                .set("Region result discarded because the project changed".into());
+            self.fail("Region result discarded because the project changed");
             self.changed();
             return;
         }
@@ -331,8 +329,7 @@ impl Daw {
                     _ => false,
                 };
                 if !valid {
-                    self.status
-                        .set("Region processor returned invalid audio or gain".into());
+                    self.fail("Region processor returned invalid audio or gain");
                     self.changed();
                     return;
                 }

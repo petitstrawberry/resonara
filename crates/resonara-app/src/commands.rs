@@ -206,7 +206,12 @@ impl Daw {
         self.show_toast(Toast::success(message));
     }
 
-    /// Tell that something went wrong, on the status line as well.
+    /// Tell about something that works, but not as expected.
+    pub(super) fn warn(&self, message: impl Into<String>) {
+        self.show_toast(Toast::warning(message));
+    }
+
+    /// Tell that something went wrong.
     pub(super) fn fail(&self, message: impl Into<String>) {
         let message = message.into();
         self.status.set(message.clone());

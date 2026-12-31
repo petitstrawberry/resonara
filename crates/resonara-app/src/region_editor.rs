@@ -1373,7 +1373,6 @@ impl Daw {
         action: impl Fn(Self) + 'static,
     ) -> AnyView {
         let clicked = self.clone();
-        let hovered = self.clone();
         AnyView::new(
             Button::icon_only(icon)
                 .icon_size(IconSize::Small)
@@ -1385,7 +1384,6 @@ impl Daw {
                     }
                 })
                 .help(help)
-                .on_hover(move || hovered.status.set(help.into()))
                 .frame(CONTROL_HEIGHT, CONTROL_HEIGHT)
                 .accessibility_label(theme::control_name(help)),
         )
