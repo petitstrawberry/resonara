@@ -25,6 +25,26 @@ ScarletUIはGit revision `9c9067594f59e08b038b5dcc06b7f13c065cdba5` に固定し
 
 ScarletUI自体を編集する場合に限り、未コミットのCargo `[patch]` 設定でローカルチェックアウトへ切り替えられます。通常のビルド・検証は上記のGit依存と`--locked`を使い、マシン固有のpath指定をコミットしないでください。
 
+## パッケージ
+
+macOSの `.app` とLinuxのインストール用ツリーは [Appcoat](https://github.com/petitstrawberry/appcoat) で作成します。アプリID・名前・バージョン・アイコン・同梱リソースは `appcoat.toml` に記述しています。バージョンは `crates/resonara-app/Cargo.toml` と一致させてください。一致しない場合はビルドが失敗します。
+
+```sh
+./scripts/dev python3 scripts/package.py
+```
+
+releaseビルドを行い、実行ファイルの隣に生成された同梱Freeverb（`plugins/`）を `build/appcoat/plugins` へ集めてからAppcoatで包みます。出力先はmacOSでは `dist/macos/Resonara.app`、Linuxでは `dist/linux/resonara` です。既存の出力は上書きしないため、作り直すときは削除するか `--output` で別の場所を指定してください。`--artifact /path/to/resonara` ではビルド済みの実行ファイル（隣に `plugins/` があるもの）を包みます。開発シェルにはflakeと同じrevisionのAppcoatが入っています。
+
+パッケージ内ではFreeverbを `plugins` リソースとして置き、macOSでは `Resonara.app/Contents/Resources/plugins/`、Linuxでは `share/appcoat/org.scarlet-os.resonara/resources/plugins/` から読み込みます。ライセンス文書は同じリソース内の `licenses/` に入ります。macOSのアプリはad-hoc署名のみで、配布用の署名・公証は行いません。
+
+Nixからは同じ構成のパッケージをビルドできます。
+
+```sh
+nix build
+```
+
+macOSでは `result/Applications/Resonara.app`、Linuxでは `result/bin/resonara` を起動します。Linuxの `bin/resonara` はNixのランタイムライブラリとフォント設定を渡すラッパーです。プロジェクトは `--project <path>` で開くため、デスクトップエントリーはファイルを開く指定を持ちません。
+
 ## 操作
 
 - 引数なしでは空のプロジェクト（Master 0 dB）で起動。上部のImport audioからファイルを選び、トラックを追加。macOSではOS標準dialogを使用し、未対応環境ではアプリ内ブラウザーへフォールバック。

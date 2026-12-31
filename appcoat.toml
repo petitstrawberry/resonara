@@ -1,0 +1,55 @@
+[app]
+id = "org.scarlet-os.resonara"
+slug = "resonara"
+name = "Resonara"
+version = "0.1.0"
+executable = "resonara"
+
+[macos]
+bundle-libraries = true
+
+# The Darwin toolchain links Apple's ABI-compatible libiconv from Nix. Use the
+# OS copy, as crates/resonara-app/build.rs does for the bundled Freeverb.
+[macos.system-libraries]
+"libiconv.2.dylib" = "/usr/lib/libiconv.2.dylib"
+
+[icons]
+macos = "assets/resonara.icns"
+linux = "assets/resonara.png"
+scarlet = "assets/resonara.png"
+
+# Projects open with `--project <path>`, not a bare path argument, so the
+# desktop entry does not declare file opening.
+[desktop]
+categories = ["AudioVideo", "Audio"]
+
+# The bundled Freeverb that crates/resonara-app/build.rs places beside the
+# executable. scripts/package.py stages it here from Cargo's output; the app
+# looks it up in the package's `plugins` resource.
+[[resources]]
+source = "build/appcoat/plugins"
+to = "plugins"
+
+[[resources]]
+source = "crates/resonara-app/assets/fonts/LICENSE_DEJAVU"
+to = "licenses/DejaVu-Fonts.txt"
+
+[[resources]]
+source = "crates/scarlet-clap-gui/LICENSE"
+to = "licenses/scarlet-clap-gui.txt"
+
+[[resources]]
+source = "plugins/resonara-freeverb/LICENSE"
+to = "licenses/Resonara-Freeverb.txt"
+
+[[resources]]
+source = "plugins/resonara-freeverb/vendor/freeverb/LICENSE"
+to = "licenses/freeverb.txt"
+
+[[resources]]
+source = "plugins/resonara-freeverb/vendor/clap-sys/LICENSE-MIT"
+to = "licenses/clap-sys-MIT.txt"
+
+[[resources]]
+source = "plugins/resonara-freeverb/vendor/clap-sys/LICENSE-CLAP"
+to = "licenses/CLAP.txt"

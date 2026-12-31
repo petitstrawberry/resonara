@@ -146,12 +146,12 @@ fn bundled_path(library: &str, override_name: &str) -> Result<PathBuf> {
     }
     // Prefer an app's own sidecar. Native targets without current_exe still
     // reach system/user installations and CLAP_PATH through the catalog below.
-    if let Ok(executable) = std::env::current_exe()
-        && let Some(directory) = executable.parent()
-    {
-        let path = directory.join("plugins").join(library);
-        if path.is_file() {
-            return Ok(path);
+    if let Ok(executable) = std::env::current_exe() {
+        for root in catalog::executable_roots(&executable) {
+            let path = root.join(library);
+            if path.is_file() {
+                return Ok(path);
+            }
         }
     }
     catalog::resolve(library)

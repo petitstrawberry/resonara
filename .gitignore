@@ -1,5 +1,7 @@
 /target/
 /artifacts/
+/build/
+/dist/
 *.resonara.json
 
 /*.log
