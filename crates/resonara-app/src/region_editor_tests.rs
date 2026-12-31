@@ -25,6 +25,7 @@ fn fixture() -> Daw {
             mute: false,
             solo: false,
             routing: Default::default(),
+            instrument: None,
         }],
         ..Project::default()
     });

@@ -81,7 +81,7 @@ Run from the Resonara root in the host Rust shell:
 cargo build -p resonara
 cargo test --manifest-path plugins/resonara-freeverb/editor/Cargo.toml
 cargo test --locked --manifest-path plugins/resonara-freeverb/Cargo.toml
-python3 plugins/resonara-freeverb/test-build.py
+python3 plugins/shared/test-build.py
 ```
 
 In the Scarlet toolchain shell (readelf/llvm-readelf required):

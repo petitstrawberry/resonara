@@ -42,6 +42,7 @@ fn project() -> Project {
                 mute: false,
                 solo: false,
                 routing: resonara_core::ChannelRouting::default(),
+                instrument: None,
             })
             .collect(),
         master: 0.75,
@@ -176,7 +177,7 @@ fn oracle(p: &Project, ordered: &RoutingGraph, rate: u32, frames: usize) -> Vec<
                 }
             }
             match node.processor {
-                Processor::Clap { .. } => {
+                Processor::Clap { .. } | Processor::Instrument { .. } => {
                     panic!("CLAP has its own external-process reference tests")
                 }
                 Processor::TrackSource { track } => {

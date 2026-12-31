@@ -36,6 +36,7 @@ fn fixture() -> Daw {
                 mute: false,
                 solo: false,
                 routing: Default::default(),
+                instrument: None,
             })
             .collect(),
         ..Project::default()

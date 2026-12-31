@@ -88,6 +88,7 @@ impl Daw {
                     mute: false,
                     solo: false,
                     routing: Default::default(),
+                    instrument: None,
                 },
             );
             m.selected = at;

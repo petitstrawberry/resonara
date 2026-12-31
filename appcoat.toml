@@ -47,9 +47,9 @@ source = "plugins/resonara-freeverb/vendor/freeverb/LICENSE"
 to = "licenses/freeverb.txt"
 
 [[resources]]
-source = "plugins/resonara-freeverb/vendor/clap-sys/LICENSE-MIT"
+source = "plugins/shared/clap-sys/LICENSE-MIT"
 to = "licenses/clap-sys-MIT.txt"
 
 [[resources]]
-source = "plugins/resonara-freeverb/vendor/clap-sys/LICENSE-CLAP"
+source = "plugins/shared/clap-sys/LICENSE-CLAP"
 to = "licenses/CLAP.txt"

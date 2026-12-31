@@ -1,9 +1,9 @@
 //! Native CLAP editors are serviced on the application main thread, beside SGFX.
 use super::*;
-use resonara_core::InsertKind;
+use resonara_core::live::PluginSlot;
 
 impl Daw {
-    fn flattened_insert(&self, target: RoutingTarget, slot: usize) -> Option<usize> {
+    fn insert_slot(&self, target: RoutingTarget, slot: usize) -> Option<PluginSlot> {
         let m = self.model.borrow();
         let channel = match target {
             RoutingTarget::Track(index) if index < m.project.tracks.len() => index,
@@ -16,7 +16,7 @@ impl Daw {
         if slot >= routing.inserts.len() {
             return None;
         }
-        Some(
+        Some(PluginSlot::Insert(
             m.project
                 .tracks
                 .iter()
@@ -26,31 +26,23 @@ impl Daw {
                 .map(|r| r.inserts.len())
                 .sum::<usize>()
                 + slot,
-        )
+        ))
     }
     pub(super) fn open_native_editor(&self, target: RoutingTarget, slot: usize) -> bool {
+        self.insert_slot(target, slot)
+            .is_some_and(|slot| self.open_plugin_editor(slot))
+    }
+    /// The plug-in's own editor, or `false` when it has none.
+    pub(super) fn open_plugin_editor(&self, slot: PluginSlot) -> bool {
         #[cfg(not(any(target_os = "macos", target_os = "scarlet")))]
         {
-            let _ = (target, slot);
+            let _ = slot;
             return false;
         }
         #[cfg(any(target_os = "macos", target_os = "scarlet"))]
         {
             self.close_inactive_editor();
-            let Some(index) = self.flattened_insert(target, slot) else {
-                return false;
-            };
-            let insert = target
-                .get(&self.model.borrow().project)
-                .and_then(|r| r.inserts.get(slot))
-                .cloned();
-            if !matches!(
-                insert,
-                Some(resonara_core::Insert {
-                    kind: InsertKind::Clap { .. },
-                    ..
-                })
-            ) {
+            if slot.get(&self.model.borrow().project).is_none() {
                 return false;
             }
             let mut created_session = false;
@@ -72,7 +64,7 @@ impl Daw {
                     .as_ref()
                     .or(m.retired_audio.as_ref())
                     .unwrap()
-                    .open_editor(index)
+                    .open_editor(slot)
             };
             if created_session && !matches!(result, Ok(true)) {
                 self.model.borrow_mut().retired_audio = None;
@@ -127,9 +119,9 @@ impl Daw {
             }
         }
         if let Some((target, slot, plugin)) = stopped
-            && let Some(index) = self.flattened_insert(target, slot)
+            && let Some(slot) = self.insert_slot(target, slot)
         {
-            changes.push((index, plugin));
+            changes.push((slot, plugin));
         }
         if closed {
             self.native_editor.borrow_mut().take();
@@ -138,20 +130,9 @@ impl Daw {
             return;
         }
         let mut m = self.model.borrow_mut();
-        let changed = changes.iter().any(|(index, plugin)| {
-            m.project
-                .tracks
-                .iter()
-                .map(|t| &t.routing)
-                .chain(m.project.buses.iter().map(|b| &b.routing))
-                .flat_map(|r| &r.inserts)
-                .nth(*index)
-                .is_some_and(|i| {
-                    i.kind
-                        != (InsertKind::Clap {
-                            plugin: plugin.clone(),
-                        })
-                })
+        let changed = changes.iter().any(|(slot, plugin)| {
+            slot.get(&m.project)
+                .is_some_and(|current| current != plugin)
         });
         if !changed {
             return;
@@ -161,17 +142,9 @@ impl Daw {
             Self::history(&mut m, before, "Plug-in GUI change");
         }
         self.native_edit_time.set(Instant::now());
-        let project = &mut m.project;
-        for (index, plugin) in changes {
-            if let Some(insert) = project
-                .tracks
-                .iter_mut()
-                .map(|t| &mut t.routing)
-                .chain(project.buses.iter_mut().map(|b| &mut b.routing))
-                .flat_map(|r| &mut r.inserts)
-                .nth(index)
-            {
-                insert.kind = InsertKind::Clap { plugin };
+        for (slot, plugin) in changes {
+            if let Some(current) = slot.get_mut(&mut m.project) {
+                *current = plugin;
             }
         }
         drop(m);

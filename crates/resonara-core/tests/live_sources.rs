@@ -64,6 +64,7 @@ fn project(sample: [f32; 2], frames: usize) -> Project {
             mute: false,
             solo: false,
             routing: Default::default(),
+            instrument: None,
         }],
         ..Project::default()
     }

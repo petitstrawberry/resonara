@@ -5,8 +5,13 @@
 //! changes prepare a new Engine outside rendering; live playback can hand it
 //! off at a block boundary without closing the device. All cycles are
 //! rejected, including cycles containing Delay (feedback is not implemented).
-use crate::{ClapInsert, Result};
-use resonara_clap::{PluginOwner, RealtimePlugin};
+use crate::{
+    ClapInsert, Result,
+    live::PluginSlot,
+    notes::{KEYS, LiveKey, LiveKeys, NoteSchedule},
+    plugins::Role,
+};
+use resonara_clap::{MAX_NOTE_EVENTS, NoteEvent, NoteEventKind, PluginOwner, RealtimePlugin};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BinaryHeap},
@@ -24,6 +29,12 @@ pub enum Processor {
     /// The clip mix before the track fader. Mute/solo gate this source, including sends.
     TrackSource {
         track: usize,
+    },
+    /// The track's notes played by its plug-in, before the track fader.
+    /// Unknown identities are silent placeholders.
+    Instrument {
+        track: usize,
+        plugin: ClapInsert,
     },
     /// Applies the referenced track's gain/pan and publishes its post-fader peak.
     TrackFader {
@@ -171,6 +182,12 @@ struct Input {
 enum RuntimeProcessor {
     Clap(RealtimePlugin),
     MissingClap,
+    Instrument {
+        track: usize,
+        plugin: RealtimePlugin,
+        voices: Box<Voices>,
+    },
+    MissingInstrument,
     Plain(Processor),
     Delay {
         ring: Vec<[f32; 2]>,
@@ -181,6 +198,152 @@ enum RuntimeProcessor {
         previous: [f32; 2],
     },
 }
+/// Notes of one block: the arrangement, and keys played by hand.
+#[derive(Clone, Copy)]
+pub(crate) struct NoteInput<'a> {
+    pub schedules: &'a [NoteSchedule],
+    pub keys: &'a LiveKeys,
+    /// Project frame of the first device frame, and the distance to the next.
+    pub from: f64,
+    pub step: f64,
+    pub playing: bool,
+}
+
+/// What an instrument has been told to sound. Allocated during preparation.
+struct Voices {
+    /// Keys held by the arrangement, one bit each.
+    scheduled: u128,
+    /// Keys held by hand.
+    played: u128,
+    /// Hand-played keys as of the previous block; none after a restart, where
+    /// only keys that are still down count as pressed.
+    seen: Option<[LiveKey; KEYS]>,
+    /// The arrangement moved: compare held keys with it before playing on.
+    resync: bool,
+    events: Vec<NoteEvent>,
+}
+impl Voices {
+    fn new() -> Self {
+        Self {
+            scheduled: 0,
+            played: 0,
+            seen: None,
+            resync: true,
+            events: Vec::with_capacity(MAX_NOTE_EVENTS),
+        }
+    }
+    /// The plug-in has dropped every voice.
+    fn clear(&mut self) {
+        self.scheduled = 0;
+        self.played = 0;
+        self.seen = None;
+        self.resync = true;
+    }
+    fn pressed(&self, key: usize, state: LiveKey) -> bool {
+        match &self.seen {
+            Some(seen) => state.pressed_since(seen[key]),
+            None => state.velocity() != 0,
+        }
+    }
+    fn on(&mut self, time: u32, key: u8, velocity: u8) {
+        self.events.push(NoteEvent {
+            time,
+            key,
+            kind: NoteEventKind::On {
+                velocity: velocity as f32 / 127.,
+            },
+        });
+    }
+    fn off(&mut self, time: u32, key: u8) {
+        self.events.push(NoteEvent {
+            time,
+            key,
+            kind: NoteEventKind::Off,
+        });
+    }
+    /// Collect the events of a block. At most three per key precede the
+    /// arrangement's own; when those do not fit, the rest is caught up by the
+    /// next block's comparison.
+    fn collect(&mut self, track: usize, frames: usize, input: NoteInput) {
+        self.events.clear();
+        let targeted = input.keys.targeted() == Some(track);
+        let mut seen = [LiveKey::default(); KEYS];
+        // A key can be held by hand and by the arrangement: it ends when both
+        // have let go.
+        for key in 0..KEYS {
+            let bit = 1u128 << key;
+            let state = input.keys.state(key);
+            let pressed = targeted && self.pressed(key, state);
+            seen[key] = state;
+            let down = targeted && state.velocity() != 0;
+            if self.played & bit != 0 && (!down || pressed) {
+                if self.scheduled & bit == 0 {
+                    self.off(0, key as u8);
+                }
+                self.played &= !bit;
+            }
+            if pressed {
+                // A press that is already over still sounds for this block.
+                self.on(0, key as u8, state.velocity().max(1));
+                self.played |= bit;
+            }
+        }
+        self.seen = Some(seen);
+        if !input.playing {
+            if self.scheduled != 0 {
+                for key in 0..KEYS as u8 {
+                    if self.scheduled & !self.played & 1 << key != 0 {
+                        self.off(0, key);
+                    }
+                }
+                self.scheduled = 0;
+            }
+            self.resync = true;
+            return;
+        }
+        let Some(schedule) = input.schedules.get(track) else {
+            return;
+        };
+        if std::mem::replace(&mut self.resync, false) {
+            for key in 0..KEYS as u8 {
+                let bit = 1u128 << key;
+                match schedule.held(key, input.from) {
+                    Some(velocity) if self.scheduled & bit == 0 => {
+                        self.on(0, key, velocity);
+                        self.scheduled |= bit;
+                    }
+                    None if self.scheduled & bit != 0 => {
+                        if self.played & bit == 0 {
+                            self.off(0, key);
+                        }
+                        self.scheduled &= !bit;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let to = input.from + input.step * frames as f64;
+        for event in schedule.between(input.from, to) {
+            if self.events.len() == MAX_NOTE_EVENTS {
+                self.resync = true;
+                break;
+            }
+            let bit = 1u128 << event.key;
+            let time =
+                (((event.frame - input.from) / input.step).ceil() as usize).min(frames - 1) as u32;
+            if event.velocity != 0 {
+                self.on(time, event.key, event.velocity);
+                self.scheduled |= bit;
+            } else if self.scheduled & bit != 0 {
+                if self.played & bit == 0 {
+                    self.off(time, event.key);
+                }
+                self.scheduled &= !bit;
+            }
+        }
+    }
+}
+
 struct Operation {
     id: NodeId,
     processor: RuntimeProcessor,
@@ -251,7 +414,10 @@ impl CompiledGraph {
                 return Err(format!("Duplicate graph node {:?}", node.id).into());
             }
             match node.processor {
-                Processor::Clap { ref plugin } => {
+                Processor::Instrument { track, .. } if track >= tracks => {
+                    return Err(format!("Unknown track {track}").into());
+                }
+                Processor::Clap { ref plugin } | Processor::Instrument { ref plugin, .. } => {
                     plugin.validate()?;
                     plugin_state_bytes = plugin_state_bytes
                         .checked_add(plugin.state.len())
@@ -297,7 +463,10 @@ impl CompiledGraph {
             if !route.gain.is_finite() {
                 return Err("Route gain must be finite".into());
             }
-            if matches!(graph.nodes[to].processor, Processor::TrackSource { .. }) {
+            if matches!(
+                graph.nodes[to].processor,
+                Processor::TrackSource { .. } | Processor::Instrument { .. }
+            ) {
                 return Err("Track sources cannot have input routes".into());
             }
             incoming[to].push((from, route.gain));
@@ -377,14 +546,19 @@ impl CompiledGraph {
         let scratch_frames = buffer_slots
             .checked_mul(limits.quantum)
             .ok_or("Scratch size overflow")?;
-        let plugin_count = order
+        // Effects have two main input/output planes and at most two disconnected
+        // sidechain planes. Instruments may have many discarded outputs.
+        let plugin_planes = order
             .iter()
-            .filter(|&&index| matches!(graph.nodes[index].processor, Processor::Clap { .. }))
-            .count();
-        let plugin_scratch_bytes = plugin_count
+            .map(|&index| match graph.nodes[index].processor {
+                Processor::Clap { .. } => 6,
+                Processor::Instrument { .. } => resonara_clap::MAX_PORT_CHANNELS,
+                _ => 0,
+            })
+            .sum::<usize>();
+        let plugin_scratch_bytes = plugin_planes
             .checked_mul(limits.quantum)
-            // Two main input/output planes and at most two disconnected sidechain planes.
-            .and_then(|frames| frames.checked_mul(6 * std::mem::size_of::<f32>()))
+            .and_then(|frames| frames.checked_mul(std::mem::size_of::<f32>()))
             .ok_or("CLAP scratch size overflow")?;
         let scratch_bytes = scratch_frames
             .checked_mul(std::mem::size_of::<[f32; 2]>())
@@ -406,14 +580,19 @@ impl CompiledGraph {
             }
         }
         let edges = order.iter().map(|&index| incoming[index].len()).sum();
-        let mut plugin_owners = Vec::with_capacity(plugin_count);
+        let mut plugin_owners = Vec::new();
         let mut unavailable_plugins = 0u32;
         let operations = order
             .iter()
             .map(|&index| {
                 let processor = match graph.nodes[index].processor {
                     Processor::Clap { ref plugin } => {
-                        match crate::plugins::activate(plugin, sample_rate, limits.quantum) {
+                        match crate::plugins::activate(
+                            plugin,
+                            Role::Effect,
+                            sample_rate,
+                            limits.quantum,
+                        ) {
                             Ok((owner, processor)) => {
                                 plugin_owners.push(owner);
                                 RuntimeProcessor::Clap(processor)
@@ -421,6 +600,27 @@ impl CompiledGraph {
                             Err(_) => {
                                 unavailable_plugins = unavailable_plugins.saturating_add(1);
                                 RuntimeProcessor::MissingClap
+                            }
+                        }
+                    }
+                    Processor::Instrument { track, ref plugin } => {
+                        match crate::plugins::activate(
+                            plugin,
+                            Role::Instrument,
+                            sample_rate,
+                            limits.quantum,
+                        ) {
+                            Ok((owner, plugin)) => {
+                                plugin_owners.push(owner);
+                                RuntimeProcessor::Instrument {
+                                    track,
+                                    plugin,
+                                    voices: Box::new(Voices::new()),
+                                }
+                            }
+                            Err(_) => {
+                                unavailable_plugins = unavailable_plugins.saturating_add(1);
+                                RuntimeProcessor::MissingInstrument
                             }
                         }
                     }
@@ -472,12 +672,16 @@ impl CompiledGraph {
     pub fn take_plugin_owners(&mut self) -> Vec<PluginOwner> {
         std::mem::take(&mut self.plugin_owners)
     }
-    pub(crate) fn take_keyed_plugin_owners(&mut self) -> Vec<(usize, PluginOwner)> {
+    pub(crate) fn take_keyed_plugin_owners(&mut self) -> Vec<(PluginSlot, PluginOwner)> {
         let slots: Vec<_> = self
             .operations
             .iter()
-            .filter_map(|op| {
-                matches!(op.processor, RuntimeProcessor::Clap(_)).then_some(op.insert_control)
+            .filter_map(|op| match op.processor {
+                RuntimeProcessor::Clap(_) => Some(op.insert_control.map(PluginSlot::Insert)),
+                RuntimeProcessor::Instrument { track, .. } => {
+                    Some(Some(PluginSlot::Instrument(track)))
+                }
+                _ => None,
             })
             .collect();
         slots
@@ -499,15 +703,17 @@ impl CompiledGraph {
             .operations
             .iter()
             .filter(|op| {
-                matches!(op.processor, RuntimeProcessor::MissingClap)
-                    && !op.insert_control.is_some_and(|slot| bypasses[slot])
+                matches!(op.processor, RuntimeProcessor::MissingInstrument)
+                    || matches!(op.processor, RuntimeProcessor::MissingClap)
+                        && !op.insert_control.is_some_and(|slot| bypasses[slot])
             })
             .count() as u32;
         self.info.unavailable_plugins
     }
     pub(crate) fn flush_plugins(&mut self) -> bool {
         for op in &mut self.operations {
-            if let RuntimeProcessor::Clap(plugin) = &mut op.processor
+            if let RuntimeProcessor::Clap(plugin) | RuntimeProcessor::Instrument { plugin, .. } =
+                &mut op.processor
                 && plugin.flush_pending().is_err()
             {
                 return false;
@@ -515,10 +721,33 @@ impl CompiledGraph {
         }
         true
     }
+    /// The arrangement's notes were replaced.
+    pub(crate) fn resync_notes(&mut self) {
+        for op in &mut self.operations {
+            if let RuntimeProcessor::Instrument { voices, .. } = &mut op.processor {
+                voices.resync = true;
+            }
+        }
+    }
+    /// Keys are down, or have changed since the last rendered block.
+    pub(crate) fn keys_pending(&self, keys: &LiveKeys) -> bool {
+        self.operations.iter().any(|op| match &op.processor {
+            RuntimeProcessor::Instrument { track, voices, .. } => {
+                voices.played != 0
+                    || keys.targeted() == Some(*track)
+                        && (0..KEYS).any(|key| voices.pressed(key, keys.state(key)))
+            }
+            _ => false,
+        })
+    }
     pub(crate) fn reset_transport(&mut self) {
         for op in &mut self.operations {
             match &mut op.processor {
                 RuntimeProcessor::Clap(plugin) => plugin.reset_transport(),
+                RuntimeProcessor::Instrument { plugin, voices, .. } => {
+                    plugin.reset_transport();
+                    voices.clear();
+                }
                 RuntimeProcessor::Delay { ring, cursor } => {
                     ring.fill([0.; 2]);
                     *cursor = 0;
@@ -547,6 +776,7 @@ impl CompiledGraph {
         buses: &mut [BlockMixer],
         send_gains: &[f32],
         insert_bypasses: &[bool],
+        notes: NoteInput,
         mut source: impl FnMut(usize, &mut [[f32; 2]]),
     ) -> bool {
         debug_assert!(frames > 0 && frames <= self.info.quantum);
@@ -594,7 +824,22 @@ impl CompiledGraph {
                         return false;
                     }
                 }
-                RuntimeProcessor::MissingClap => {}
+                RuntimeProcessor::MissingClap | RuntimeProcessor::MissingInstrument => {}
+                RuntimeProcessor::Instrument {
+                    track,
+                    plugin,
+                    voices,
+                } => {
+                    // A muted instrument keeps following its notes, so it is in
+                    // the right state when it becomes audible again.
+                    voices.collect(*track, frames, notes);
+                    if plugin.process_with_notes(block, &voices.events).is_err() {
+                        return false;
+                    }
+                    if !mixers[*track].audible {
+                        block.fill([0.0; 2]);
+                    }
+                }
                 RuntimeProcessor::Plain(Processor::TrackSource { track }) => {
                     if mixers[*track].audible {
                         source(*track, block);
@@ -652,7 +897,10 @@ impl CompiledGraph {
                 }
                 RuntimeProcessor::Plain(Processor::Bus) => {}
                 RuntimeProcessor::Plain(
-                    Processor::Delay { .. } | Processor::OnePole { .. } | Processor::Clap { .. },
+                    Processor::Delay { .. }
+                    | Processor::OnePole { .. }
+                    | Processor::Clap { .. }
+                    | Processor::Instrument { .. },
                 ) => {
                     unreachable!("stateful processor compiled as plain")
                 }
@@ -683,5 +931,161 @@ fn apply_fader(block: &mut [[f32; 2]], mix: &mut BlockMixer) {
         }
     } else {
         block.fill([0.0; 2]);
+    }
+}
+
+#[cfg(test)]
+mod voice_tests {
+    use super::*;
+    use crate::{Instrument, Note, NoteRegion};
+
+    /// One region at the project start; a tick lasts one frame.
+    fn schedule(notes: &[(u64, u64, u8)]) -> NoteSchedule {
+        let plugin = ClapInsert {
+            library: "a.clap".into(),
+            plugin_id: "a".into(),
+            name: "A".into(),
+            state: vec![],
+            parameters: vec![],
+        };
+        let notes = notes
+            .iter()
+            .map(|&(start, length, key)| Note {
+                start,
+                length,
+                key,
+                velocity: 127,
+            })
+            .collect();
+        let regions = vec![NoteRegion {
+            start: 0,
+            offset: 0,
+            length: 100_000,
+            notes,
+        }];
+        NoteSchedule::prepare(&Instrument { plugin, regions }, 1.)
+    }
+    struct Player {
+        voices: Voices,
+        schedules: Vec<NoteSchedule>,
+        keys: LiveKeys,
+        step: f64,
+    }
+    impl Player {
+        fn new(notes: &[(u64, u64, u8)]) -> Self {
+            Self {
+                voices: Voices::new(),
+                schedules: vec![schedule(notes)],
+                keys: LiveKeys::default(),
+                step: 1.,
+            }
+        }
+        /// Events of a 128-frame block as (time, key, strikes).
+        fn block(&mut self, from: f64, playing: bool) -> Vec<(u32, u8, bool)> {
+            let input = NoteInput {
+                schedules: &self.schedules,
+                keys: &self.keys,
+                from,
+                step: self.step,
+                playing,
+            };
+            self.voices.collect(0, 128, input);
+            self.voices
+                .events
+                .iter()
+                .map(|e| (e.time, e.key, e.kind != NoteEventKind::Off))
+                .collect()
+        }
+    }
+
+    #[test]
+    fn notes_strike_and_end_on_their_frames_across_blocks() {
+        let mut player = Player::new(&[(10, 200, 60), (128, 1, 62)]);
+        assert_eq!(player.block(0., true), [(10, 60, true)]);
+        assert_eq!(
+            player.block(128., true),
+            [(0, 62, true), (1, 62, false), (82, 60, false)]
+        );
+        assert_eq!(player.block(256., true), []);
+    }
+    #[test]
+    fn a_fractional_step_never_places_a_note_before_its_time_or_outside_the_block() {
+        let mut player = Player::new(&[(1, 254, 60)]);
+        player.step = 2.;
+        // Frame 1 lies between the first two samples; frame 255 after the last.
+        assert_eq!(player.block(0., true), [(1, 60, true), (127, 60, false)]);
+    }
+    #[test]
+    fn starting_inside_a_note_strikes_it() {
+        let mut player = Player::new(&[(10, 1000, 60), (300, 10, 62)]);
+        assert_eq!(
+            player.block(200., true),
+            [(0, 60, true), (100, 62, true), (110, 62, false)]
+        );
+    }
+    #[test]
+    fn stopping_releases_and_resuming_strikes_again() {
+        let mut player = Player::new(&[(0, 1000, 60)]);
+        player.block(0., true);
+        assert_eq!(player.block(128., false), [(0, 60, false)]);
+        assert_eq!(player.block(128., false), []);
+        assert_eq!(player.block(128., true), [(0, 60, true)]);
+    }
+    #[test]
+    fn an_edit_during_playback_ends_removed_notes_and_keeps_the_rest() {
+        let mut player = Player::new(&[(0, 1000, 60), (0, 1000, 62)]);
+        player.block(0., true);
+        player.schedules = vec![schedule(&[(0, 1000, 60), (50, 1000, 64)])];
+        player.voices.resync = true;
+        assert_eq!(player.block(128., true), [(0, 62, false), (0, 64, true)]);
+    }
+    #[test]
+    fn a_key_held_twice_ends_with_the_last_hold() {
+        let mut player = Player::new(&[(0, 100, 60)]);
+        player.keys.target(Some(0));
+        player.keys.press(60, 80);
+        assert_eq!(player.block(0., true), [(0, 60, true), (0, 60, true)]);
+        assert_eq!(player.block(128., true), []);
+        player.keys.release(60);
+        assert_eq!(player.block(256., true), [(0, 60, false)]);
+    }
+    #[test]
+    fn a_press_shorter_than_a_block_sounds_for_one() {
+        let mut player = Player::new(&[]);
+        player.keys.target(Some(0));
+        assert_eq!(player.block(0., false), []);
+        player.keys.press(60, 80);
+        player.keys.release(60);
+        assert_eq!(player.block(0., false), [(0, 60, true)]);
+        assert_eq!(player.block(0., false), [(0, 60, false)]);
+    }
+    #[test]
+    fn presses_before_the_graph_existed_do_not_sound_unless_still_down() {
+        let mut player = Player::new(&[]);
+        player.keys.target(Some(0));
+        player.keys.press(60, 80);
+        player.keys.release(60);
+        player.keys.press(62, 80);
+        assert_eq!(player.block(0., false), [(0, 62, true)]);
+    }
+    #[test]
+    fn retargeting_releases_the_previous_track() {
+        let mut player = Player::new(&[]);
+        player.keys.target(Some(0));
+        player.keys.press(60, 80);
+        player.block(0., false);
+        player.keys.target(Some(1));
+        assert_eq!(player.block(0., false), [(0, 60, false)]);
+    }
+    #[test]
+    fn a_crowded_block_catches_up_in_the_next() {
+        let crowd: Vec<_> = (0..12)
+            .flat_map(|step| (0..128).map(move |key| (step * 8, 4, key)))
+            .chain([(100, 1000, 5)])
+            .collect();
+        let mut player = Player::new(&crowd);
+        assert_eq!(player.block(0., true).len(), MAX_NOTE_EVENTS);
+        player.block(128., true);
+        assert_eq!(player.voices.scheduled, 1 << 5);
     }
 }

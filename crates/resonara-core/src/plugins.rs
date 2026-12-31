@@ -14,6 +14,8 @@ pub const BUNDLED_GAIN_LIBRARY: &str = "resonara-gain.clap";
 pub const BUNDLED_GAIN_ID: &str = "org.resonara.gain";
 pub const BUNDLED_FREEVERB_LIBRARY: &str = "resonara-freeverb.clap";
 pub const BUNDLED_FREEVERB_ID: &str = "org.resonara.freeverb";
+pub const BUNDLED_SYNTH_LIBRARY: &str = "resonara-synth.clap";
+pub const BUNDLED_SYNTH_ID: &str = "org.resonara.synth";
 pub const MAX_STATE_BYTES: usize = 1024 * 1024;
 pub const MAX_PROJECT_STATE_BYTES: usize = 16 * MAX_STATE_BYTES;
 pub const MAX_PARAMETERS: usize = 1024;
@@ -84,6 +86,9 @@ impl ClapInsert {
     }
     pub fn is_bundled_freeverb(&self) -> bool {
         self.library == BUNDLED_FREEVERB_LIBRARY && self.plugin_id == BUNDLED_FREEVERB_ID
+    }
+    pub fn is_bundled_synth(&self) -> bool {
+        self.library == BUNDLED_SYNTH_LIBRARY && self.plugin_id == BUNDLED_SYNTH_ID
     }
 }
 
@@ -165,6 +170,13 @@ pub fn is_available(insert: &ClapInsert) -> bool {
 }
 
 fn library_path(insert: &ClapInsert) -> Result<PathBuf> {
+    if insert.library == BUNDLED_SYNTH_LIBRARY {
+        return if insert.is_bundled_synth() {
+            bundled_path(BUNDLED_SYNTH_LIBRARY, "RESONARA_SYNTH_LIBRARY")
+        } else {
+            Err("Unknown bundled CLAP identity".into())
+        };
+    }
     if insert.library == BUNDLED_FREEVERB_LIBRARY {
         return if insert.is_bundled_freeverb() {
             bundled_path(BUNDLED_FREEVERB_LIBRARY, "RESONARA_FREEVERB_LIBRARY")
@@ -234,6 +246,12 @@ pub fn load_bundled_freeverb() -> Result<ClapInsert> {
     snapshot(&mut host, BUNDLED_FREEVERB_LIBRARY)
 }
 
+pub fn load_bundled_synth() -> Result<ClapInsert> {
+    let path = bundled_path(BUNDLED_SYNTH_LIBRARY, "RESONARA_SYNTH_LIBRARY")?;
+    let mut host = HostPlugin::load(&path, Some(BUNDLED_SYNTH_ID))?;
+    snapshot(&mut host, BUNDLED_SYNTH_LIBRARY)
+}
+
 /// Load a catalog identity on the owner/control thread, with default opaque state.
 pub fn load_installed(choice: &ClapChoice) -> Result<ClapInsert> {
     let mut host = HostPlugin::load(&catalog::resolve(&choice.library)?, Some(&choice.plugin_id))?;
@@ -255,12 +273,23 @@ pub fn set_parameters(insert: &ClapInsert, values: &[(u32, f64)]) -> Result<Clap
     snapshot(&mut host, &insert.library)
 }
 
+/// Where a plug-in is used in the graph.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Role {
+    Effect,
+    Instrument,
+}
 pub(crate) fn activate(
     insert: &ClapInsert,
+    role: Role,
     sample_rate: u32,
     quantum: usize,
 ) -> Result<(PluginOwner, RealtimePlugin)> {
-    Ok(load_inactive(insert)?.activate(sample_rate as f64, quantum)?)
+    let host = load_inactive(insert)?;
+    if host.descriptor().is_instrument() != (role == Role::Instrument) {
+        return Err("CLAP plug-in cannot be used in this place".into());
+    }
+    Ok(host.activate(sample_rate as f64, quantum)?)
 }
 
 /// Main-thread editor for a stopped/bypassed insert. Playback editors instead

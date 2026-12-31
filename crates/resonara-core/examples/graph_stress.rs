@@ -35,6 +35,7 @@ fn main() -> Result<()> {
         };
         for track in 0..tracks {
             project.tracks.push(Track {
+                instrument: None,
                 name: format!("Track {track}"),
                 clips: (0..4)
                     .map(|part| Clip {

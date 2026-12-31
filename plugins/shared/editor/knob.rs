@@ -58,6 +58,7 @@ pub fn knob(
     name: &str,
     value: Binding<f64>,
     opened: f64,
+    text: fn(f64) -> String,
     color: Color,
     diameter: f32,
 ) -> impl View + Clone + use<> {
@@ -67,7 +68,7 @@ pub fn knob(
         .step(0.02)
         .fine_step(0.01)
         .reset_to(opened)
-        .value_text(crate::format_value)
+        .value_text(text)
         .content(move |state| {
             let face = Face {
                 fraction: state.fraction as f32,

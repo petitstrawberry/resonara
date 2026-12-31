@@ -115,6 +115,7 @@ fn materialized_region_edits_render_and_serialize_without_special_playback_paths
             mute: false,
             solo: false,
             routing: Default::default(),
+            instrument: None,
         }],
         master: 1.,
         ..Project::default()

@@ -1,5 +1,5 @@
 //! An embedded Cocoa view driven by the host event loop. No application runner.
-use crate::{HEIGHT, WIDTH, embedded::Embedded};
+use crate::{HEIGHT, PARAMETERS, WIDTH, embedded::Embedded};
 use core::ffi::c_void;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, rc::Retained};
 use objc2_app_kit::{
@@ -52,9 +52,10 @@ struct Ivars {
     content: RefCell<Embedded>,
     bitmap: RefCell<Option<Retained<NSBitmapImageRep>>>,
 }
+// Without a name of its own, the class is named after this crate's module path, so
+// the plug-ins that share this file do not collide in the Objective-C runtime.
 define_class!(
     #[unsafe(super = NSView)]
-    #[name = "ResonaraFreeverbClapView"]
     #[thread_kind = MainThreadOnly]
     #[ivars = Ivars]
     struct PluginView;
@@ -160,7 +161,10 @@ pub struct CocoaEditor {
     view: Retained<PluginView>,
 }
 impl CocoaEditor {
-    pub fn new(values: [f64; 5], change: impl Fn([f64; 5]) + 'static) -> Option<Self> {
+    pub fn new(
+        values: [f64; PARAMETERS],
+        change: impl Fn([f64; PARAMETERS]) + 'static,
+    ) -> Option<Self> {
         let marker = MainThreadMarker::new()?;
         if !keep_image_loaded() {
             return None;
@@ -198,7 +202,7 @@ impl CocoaEditor {
             self.view.setNeedsDisplay(true);
         }
     }
-    pub fn sync(&self, values: [f64; 5]) {
+    pub fn sync(&self, values: [f64; PARAMETERS]) {
         let mut c = self.view.ivars().content.borrow_mut();
         c.sync(values);
         if c.pipeline.has_dirty() {

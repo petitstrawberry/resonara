@@ -120,7 +120,7 @@ impl Audio {
         self.controls = self.playback.controls.clone();
         Ok(())
     }
-    pub fn open_editor(&self, slot: usize) -> Result<bool> {
+    pub fn open_editor(&self, slot: resonara_core::live::PluginSlot) -> Result<bool> {
         self.playback.open_editor(slot)
     }
     pub fn has_open_editors(&self) -> bool {
@@ -159,7 +159,12 @@ impl Audio {
     pub fn poll_plugins(
         &mut self,
         force: bool,
-    ) -> Result<Vec<(usize, resonara_core::plugins::ClapInsert)>> {
+    ) -> Result<
+        Vec<(
+            resonara_core::live::PluginSlot,
+            resonara_core::plugins::ClapInsert,
+        )>,
+    > {
         self.playback.poll_plugins(force)
     }
     pub fn collect_retired(&mut self) {

@@ -8,8 +8,11 @@ pub mod audio;
 pub mod audio_edit;
 pub mod graph;
 pub mod live;
+pub mod midi_file;
+pub mod notes;
 pub mod pitch;
 pub mod plugins;
+pub use notes::{Instrument, LiveKeys, Note, NoteRegion};
 pub use plugins::{ClapInsert, ClapParameter};
 pub use resonara_clap::PluginOwner;
 pub mod routing;
@@ -46,6 +49,23 @@ pub struct Track {
     pub solo: bool,
     #[serde(default)]
     pub routing: ChannelRouting,
+    /// Notes and the plug-in that plays them. Such a track has no audio clips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<Instrument>,
+}
+impl Default for Track {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            clips: Vec::new(),
+            gain: 1.,
+            pan: 0.,
+            mute: false,
+            solo: false,
+            routing: ChannelRouting::default(),
+            instrument: None,
+        }
+    }
 }
 /// Display meter; tempo remains quarter notes per minute and audio stays sample based.
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
@@ -122,6 +142,12 @@ impl Project {
             {
                 return Err("Invalid mixer value".into());
             }
+            if let Some(instrument) = &t.instrument {
+                instrument.validate()?;
+                if !t.clips.is_empty() {
+                    return Err("An instrument track cannot contain audio".into());
+                }
+            }
             for c in &t.clips {
                 if !(1..=2).contains(&c.source_channels)
                     || !c.edit.valid(c.frames)
@@ -141,13 +167,62 @@ impl Project {
         }
         Ok(())
     }
+    /// End of the last region, in frames.
     pub fn duration(&self) -> u64 {
         self.tracks
             .iter()
-            .flat_map(|t| &t.clips)
-            .map(|c| c.start + c.frames as u64)
+            .map(|track| {
+                let notes = track.instrument.as_ref().map_or(0, Instrument::end);
+                track
+                    .clips
+                    .iter()
+                    .map(|clip| clip.start + clip.frames as u64)
+                    .max()
+                    .unwrap_or(0)
+                    .max(self.ticks_to_frames(notes).ceil() as u64)
+            })
             .max()
             .unwrap_or(0)
+    }
+    /// Append one instrument track for each part of a MIDI file, all played by
+    /// `plugin`. An empty project also takes the file's tempo and meter.
+    pub fn import_midi(&mut self, path: &std::path::Path, plugin: &ClapInsert) -> Result<()> {
+        let file = midi_file::read(path)?;
+        if file.tracks.is_empty() {
+            return Err("MIDI file has no notes".into());
+        }
+        if self.tracks.is_empty() {
+            if let Some(tempo) = file.tempo {
+                self.tempo = tempo.clamp(20., 400.);
+            }
+            if let Some(signature) = file.time_signature {
+                self.time_signature = signature;
+            }
+        }
+        let bar = self.time_signature.ticks_per_beat() * self.time_signature.numerator as u64;
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let parts = file.tracks.len();
+        for (index, part) in file.tracks.into_iter().enumerate() {
+            let end = part.notes.iter().map(Note::end).max().unwrap_or(0);
+            let name = part.name.unwrap_or_else(|| match parts {
+                1 => stem.to_string(),
+                _ => format!("{stem} {}", index + 1),
+            });
+            self.tracks.push(Track {
+                name,
+                instrument: Some(Instrument {
+                    plugin: plugin.clone(),
+                    regions: vec![NoteRegion {
+                        start: 0,
+                        offset: 0,
+                        length: end.next_multiple_of(bar),
+                        notes: part.notes,
+                    }],
+                }),
+                ..Default::default()
+            });
+        }
+        Ok(())
     }
     pub fn import_wav(&mut self, path: &std::path::Path) -> Result<()> {
         let decoded = audio::read_wav(path)?;
@@ -189,16 +264,24 @@ impl Project {
                 samples: Arc::new(samples),
                 edit: ClipEdit::default(),
             }],
-            gain: 1.,
-            pan: 0.,
-            mute: false,
-            solo: false,
-            routing: ChannelRouting::default(),
+            ..Default::default()
         });
         Ok(())
     }
     pub fn split(&mut self, track: usize, at: u64) -> Result<()> {
+        let tick = self.frames_to_ticks(at as f64);
         let t = self.tracks.get_mut(track).ok_or("Select a track")?;
+        if let Some(instrument) = &mut t.instrument {
+            let index = instrument
+                .regions
+                .iter()
+                .position(|region| tick > region.start && tick < region.end())
+                .ok_or("Split position must be inside a region")?;
+            let left = tick - instrument.regions[index].start;
+            let right = instrument.regions[index].split_relative(left)?;
+            instrument.regions.insert(index + 1, right);
+            return Ok(());
+        }
         let i = t
             .clips
             .iter()
@@ -213,7 +296,19 @@ impl Project {
         if from >= to {
             return Err("Trim end must follow start".into());
         }
+        let ticks = [from, to].map(|frame| self.frames_to_ticks(frame as f64));
         let t = self.tracks.get_mut(track).ok_or("Select a track")?;
+        if let Some(instrument) = &mut t.instrument {
+            instrument.regions.retain_mut(|region| {
+                let from = ticks[0].max(region.start);
+                let to = ticks[1].min(region.end());
+                from < to
+                    && region
+                        .trim_relative(from - region.start, to - region.start)
+                        .is_ok()
+            });
+            return Ok(());
+        }
         t.clips.retain_mut(|c| {
             let a = from.max(c.start);
             let b = to.min(c.start + c.frames as u64);
@@ -307,11 +402,7 @@ impl Project {
                     samples: Arc::new(samples),
                     edit: ClipEdit::default(),
                 }],
-                gain: 1.,
-                pan: 0.,
-                mute: false,
-                solo: false,
-                routing: ChannelRouting::default(),
+                ..Default::default()
             });
         }
         p
@@ -372,6 +463,8 @@ pub struct Controls {
     pub seek: Arc<AtomicU64>,
     pub playing: Arc<AtomicBool>,
     pub error: Arc<AtomicBool>,
+    /// Keys played by hand, which sound also while the transport is stopped.
+    pub keys: Arc<LiveKeys>,
     /// Active reachable CLAP inserts that could not be prepared. Playback uses
     /// dry placeholders; export refuses to create a file in this condition.
     pub unavailable_plugins: AtomicU32,
@@ -422,10 +515,14 @@ impl Controls {
             seek: Arc::new(AtomicU64::new(u64::MAX)),
             playing: Arc::new(AtomicBool::new(true)),
             error: Arc::new(AtomicBool::new(false)),
+            keys: Arc::new(LiveKeys::default()),
             unavailable_plugins: AtomicU32::new(0),
         }
     }
 }
+/// How long instruments keep sounding after the last hand-played key while the
+/// transport is stopped.
+const MONITOR_SECONDS: u64 = 8;
 /// Owns one prepared snapshot; render does not lock, allocate or destroy graphs.
 pub struct Engine {
     sources: RegionSources,
@@ -436,6 +533,9 @@ pub struct Engine {
     metronome: metronome::Metronome,
     graph: graph::CompiledGraph,
     faulted: bool,
+    /// Frames left to render while stopped, so that released keys fade out.
+    monitor: u64,
+    device_rate: u32,
     positions: Vec<f64>,
     block_mixers: Vec<graph::BlockMixer>,
     block_bus_mixers: Vec<graph::BlockMixer>,
@@ -449,6 +549,8 @@ pub(crate) struct RegionSources {
     clips: Vec<Vec<Clip>>,
     clip_interpolation_ends: Vec<Vec<usize>>,
     clip_gains: Vec<Vec<f32>>,
+    /// Per track; empty for audio tracks.
+    notes: Vec<notes::NoteSchedule>,
     duration: u64,
 }
 impl RegionSources {
@@ -464,6 +566,9 @@ impl RegionSources {
             {
                 return Err("Invalid region source or edit metadata".into());
             }
+        }
+        for instrument in project.tracks.iter().filter_map(|t| t.instrument.as_ref()) {
+            instrument.validate()?;
         }
         Ok(Self {
             clips: project
@@ -499,6 +604,19 @@ impl RegionSources {
                         .iter()
                         .map(|clip| clip.edit.gain_linear())
                         .collect()
+                })
+                .collect(),
+            notes: project
+                .tracks
+                .iter()
+                .map(|track| {
+                    track
+                        .instrument
+                        .as_ref()
+                        .map(|instrument| {
+                            notes::NoteSchedule::prepare(instrument, project.frames_per_tick())
+                        })
+                        .unwrap_or_default()
                 })
                 .collect(),
             duration: project.duration(),
@@ -583,6 +701,8 @@ impl Engine {
             metronome: metronome::Metronome::new(p, device_rate),
             graph,
             faulted: false,
+            monitor: 0,
+            device_rate,
             positions: vec![0.0; limits.quantum],
             block_mixers: vec![graph::BlockMixer::default(); p.tracks.len()],
             block_bus_mixers: vec![graph::BlockMixer::default(); p.buses.len()],
@@ -596,11 +716,12 @@ impl Engine {
     pub fn take_plugin_owners(&mut self) -> Vec<PluginOwner> {
         self.graph.take_plugin_owners()
     }
-    pub(crate) fn take_keyed_plugin_owners(&mut self) -> Vec<(usize, PluginOwner)> {
+    pub(crate) fn take_keyed_plugin_owners(&mut self) -> Vec<(live::PluginSlot, PluginOwner)> {
         self.graph.take_keyed_plugin_owners()
     }
     pub(crate) fn swap_sources(&mut self, sources: &mut RegionSources) {
         std::mem::swap(&mut self.sources, sources);
+        self.graph.resync_notes();
         self.clock_only =
             self.sources.duration == 0 && self.controls.metronome.load(Ordering::Relaxed);
     }
@@ -687,6 +808,7 @@ impl Engine {
             }
             let frames = chunk.len().div_ceil(channels);
             let mut active = 0;
+            let from = self.position;
             let playing = self.controls.playing.load(Ordering::Acquire);
             if !self.faulted && playing {
                 for position in &mut self.positions[..frames] {
@@ -702,7 +824,14 @@ impl Engine {
             {
                 self.controls.playing.store(false, Ordering::Relaxed);
             }
-            if active > 0 {
+            // Hand-played keys keep instruments and their effects running.
+            if self.graph.keys_pending(&self.controls.keys) {
+                self.monitor = MONITOR_SECONDS * self.device_rate as u64;
+            }
+            let monitoring = active == 0 && !self.faulted && self.monitor > 0;
+            let rendered = if monitoring { frames } else { active };
+            self.monitor = self.monitor.saturating_sub(frames as u64);
+            if rendered > 0 {
                 for (index, mix) in self.block_mixers.iter_mut().enumerate() {
                     *mix = if let Some(control) = self.controls.tracks.get(index) {
                         graph::BlockMixer {
@@ -740,12 +869,22 @@ impl Engine {
                 let clip_gains = &self.sources.clip_gains;
                 let positions = &self.positions;
                 let processed = self.graph.process(
-                    active,
+                    rendered,
                     &mut self.block_mixers,
                     &mut self.block_bus_mixers,
                     &self.block_send_gains,
                     &self.block_insert_bypasses,
+                    graph::NoteInput {
+                        schedules: &self.sources.notes,
+                        keys: &self.controls.keys,
+                        from,
+                        step: self.step,
+                        playing: !monitoring,
+                    },
                     |track, block| {
+                        if monitoring {
+                            return;
+                        }
                         // Visit each clip's block intersection, retaining clip
                         // summation order and sample-by-sample transport positions.
                         let positions = &positions[..block.len()];
@@ -800,14 +939,14 @@ impl Engine {
                         .fetch_max(mix.peak[1].to_bits(), Ordering::Relaxed);
                 }
             }
-            if active == 0 && !self.faulted && !self.graph.flush_plugins() {
+            if rendered == 0 && !self.faulted && !self.graph.flush_plugins() {
                 self.faulted = true;
                 self.controls.error.store(true, Ordering::Relaxed);
                 self.controls.playing.store(false, Ordering::Relaxed);
             }
             // Retain the existing hard EOF boundary for this foundation. Effect
             // tails, latency compensation and live graph replacement are separate work.
-            let output = self.graph.output(active);
+            let output = self.graph.output(rendered);
             let mut master_peak = [0.0f32; 2];
             for (index, frame) in chunk.chunks_mut(channels).enumerate() {
                 let mut sum = output.get(index).copied().unwrap_or([0.0; 2]);

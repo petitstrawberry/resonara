@@ -1,9 +1,11 @@
-//! Small, deliberately bounded CLAP effect host for trusted native plug-ins.
+//! Small, deliberately bounded CLAP host for trusted native plug-ins.
 //!
-//! Supported: one stereo float32 input/output, generic inactive parameters, opaque
-//! state, one disconnected mono/stereo sidechain, optional disconnected MIDI
-//! control input, no latency, no GUI. Loading a DSO executes native code;
-//! validation is not a security boundary. Use native binaries built for the OS.
+//! Supported: audio effects with one stereo float32 input/output, one disconnected
+//! mono/stereo sidechain and an optional disconnected note input; instruments with
+//! a note input, a stereo main output, silent audio inputs and discarded extra
+//! outputs. Both have generic inactive parameters, opaque state, an optional native
+//! editor and no latency. Loading a DSO executes native code; validation is not a
+//! security boundary. Use native binaries built for the OS.
 //!
 //! Create, activate, deactivate, state and destroy on the same owner/main thread.
 //! `RealtimePlugin` may move to an exclusive audio callback; keep its paired
@@ -19,7 +21,12 @@
 mod compat_tests;
 mod gui;
 mod loader;
+mod notes;
+#[cfg(test)]
+mod notes_tests;
 pub use gui::GuiSupport;
+pub use notes::{MAX_NOTE_EVENTS, NoteEvent, NoteEventKind};
+use notes::{NoteDialect, NoteQueue};
 
 use clap_sys::{
     audio_buffer::clap_audio_buffer,
@@ -81,6 +88,19 @@ pub struct PluginDescriptor {
     pub version: String,
     pub description: String,
     pub features: Vec<String>,
+}
+impl PluginDescriptor {
+    /// Turns notes into audio.
+    pub fn is_instrument(&self) -> bool {
+        self.has("instrument")
+    }
+    /// Turns audio into audio, and can be a channel insert.
+    pub fn is_audio_effect(&self) -> bool {
+        self.has("audio-effect") && !self.has("instrument") && !self.has("note-effect")
+    }
+    fn has(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
+    }
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParameterInfo {
@@ -410,7 +430,7 @@ struct Instance {
     state: clap_plugin_state,
     latency: Option<clap_plugin_latency>,
     active: bool,
-    sidechain_channels: u32,
+    ports: PortLayout,
     // Only the original owner accesses this cell, independently of immutable DSP identity.
     editor: UnsafeCell<Option<gui::Editor>>,
     _library: LibraryLease,
@@ -453,13 +473,10 @@ impl HostPlugin {
                 }
             }
         };
-        if !descriptor.features.iter().any(|f| f == "audio-effect")
-            || descriptor
-                .features
-                .iter()
-                .any(|f| f == "instrument" || f == "note-effect")
-        {
-            return Err(Error::new("Only CLAP audio effects are supported"));
+        if !descriptor.is_audio_effect() && !descriptor.is_instrument() {
+            return Err(Error::new(
+                "Only CLAP audio effects and instruments are supported",
+            ));
         }
         let mut context = Box::new(HostContext::new()?);
         let host = Box::new(clap_host {
@@ -531,7 +548,7 @@ impl HostPlugin {
             },
             latency: None,
             active: false,
-            sidechain_channels: 0,
+            ports: PortLayout::default(),
             editor: UnsafeCell::new(None),
             _library: library,
         });
@@ -543,7 +560,7 @@ impl HostPlugin {
                 "CLAP instance descriptor differs from selected plugin",
             ));
         }
-        instance.sidechain_channels = instance.validate_ports()?;
+        instance.ports = instance.validate_ports()?;
         instance.params = unsafe { instance.extension::<clap_plugin_params>(CLAP_EXT_PARAMS) };
         instance.state = unsafe { instance.extension::<clap_plugin_state>(CLAP_EXT_STATE) }
             .ok_or_else(|| Error::new("CLAP state extension is required"))?;
@@ -738,12 +755,11 @@ impl HostPlugin {
             return Err(Error::new("Invalid CLAP activation format"));
         }
         let i = self.instance_mut();
-        i.sidechain_channels = i.validate_ports()?;
-        let sidechain =
-            (i.sidechain_channels != 0).then(|| [vec![0.; max_frames], vec![0.; max_frames]]);
+        i.ports = i.validate_ports()?;
         // Prepare all owned audio memory before calling activate.
-        let input = [vec![0.; max_frames], vec![0.; max_frames]];
-        let output = [vec![0.; max_frames], vec![0.; max_frames]];
+        let inputs = PortBuffers::new(&i.ports.inputs, max_frames);
+        let outputs = PortBuffers::new(&i.ports.outputs, max_frames);
+        let notes = i.ports.notes.map(NoteQueue::new);
         if !unsafe { (*i.plugin).activate.unwrap()(i.plugin, sample_rate, 1, max_frames as u32) } {
             return Err(Error::new("CLAP activate failed"));
         }
@@ -771,9 +787,9 @@ impl HostPlugin {
             },
             RealtimePlugin {
                 shared,
-                input,
-                output,
-                sidechain,
+                inputs,
+                outputs,
+                notes,
                 max_frames,
                 steady_time: 0,
                 failure: None,
@@ -808,7 +824,7 @@ impl Instance {
             Some(unsafe { *p })
         }
     }
-    fn validate_ports(&self) -> Result<u32> {
+    fn validate_ports(&self) -> Result<PortLayout> {
         let ports = unsafe { self.extension::<clap_plugin_audio_ports>(CLAP_EXT_AUDIO_PORTS) }
             .ok_or_else(|| Error::new("CLAP audio ports are required"))?;
         let count = ports
@@ -817,14 +833,20 @@ impl Instance {
         let get = ports
             .get
             .ok_or_else(|| Error::new("Invalid CLAP audio ports"))?;
+        let instrument = self.descriptor.is_instrument();
         let inputs = unsafe { count(self.plugin, true) };
         let outputs = unsafe { count(self.plugin, false) };
-        if !(1..=2).contains(&inputs) || outputs != 1 {
+        let supported = if instrument {
+            inputs <= MAX_INSTRUMENT_INPUTS && (1..=MAX_INSTRUMENT_OUTPUTS).contains(&outputs)
+        } else {
+            (1..=2).contains(&inputs) && outputs == 1
+        };
+        if !supported {
             return Err(Error::new(format!(
-                "CLAP requires one stereo output and up to two inputs (inputs={inputs}, outputs={outputs})"
+                "Unsupported CLAP audio ports (inputs={inputs}, outputs={outputs})"
             )));
         }
-        let mut sidechain_channels = 0;
+        let mut layout = PortLayout::default();
         for input in [true, false] {
             let mut ids = std::collections::BTreeSet::new();
             for index in 0..if input { inputs } else { outputs } {
@@ -837,35 +859,39 @@ impl Instance {
                     return Err(Error::new("Invalid CLAP audio port metadata"));
                 }
                 let kind = unsafe { CStr::from_ptr(info.port_type) };
-                if index == 0 {
-                    if info.channel_count != 2
-                        || info.flags & CLAP_AUDIO_PORT_IS_MAIN == 0
-                        || kind != CLAP_PORT_STEREO
-                    {
+                let main = info.flags & CLAP_AUDIO_PORT_IS_MAIN != 0;
+                // Every input of an instrument is silent, so only its output
+                // has to be a main port.
+                if index == 0 && !(instrument && input) {
+                    if info.channel_count != 2 || !main || kind != CLAP_PORT_STEREO {
                         return Err(Error::new(format!(
                             "CLAP main port must be stereo (input={input}, channels={})",
                             info.channel_count
                         )));
                     }
+                } else if (main && index != 0)
+                    || !((info.channel_count == 1 && kind == CLAP_PORT_MONO)
+                        || (info.channel_count == 2 && kind == CLAP_PORT_STEREO))
+                {
+                    return Err(Error::new("CLAP auxiliary port must be mono or stereo"));
+                }
+                if input {
+                    layout.inputs.push(info.channel_count);
                 } else {
-                    if info.flags & CLAP_AUDIO_PORT_IS_MAIN != 0
-                        || !((info.channel_count == 1 && kind == CLAP_PORT_MONO)
-                            || (info.channel_count == 2 && kind == CLAP_PORT_STEREO))
-                    {
-                        return Err(Error::new("CLAP auxiliary input must be mono or stereo"));
-                    }
-                    sidechain_channels = info.channel_count;
+                    layout.outputs.push(info.channel_count);
                 }
             }
         }
-        if let Some(notes) =
-            unsafe { self.extension::<clap_plugin_note_ports>(CLAP_EXT_NOTE_PORTS) }
-        {
+        let notes = unsafe { self.extension::<clap_plugin_note_ports>(CLAP_EXT_NOTE_PORTS) };
+        if instrument {
+            let notes = notes.ok_or_else(|| Error::new("CLAP instrument has no note input"))?;
+            layout.notes = Some(NoteDialect::of(self.plugin, &notes)?);
+        } else if let Some(notes) = notes {
             let count = notes
                 .count
                 .ok_or_else(|| Error::new("Invalid CLAP note ports"))?;
-            // An effect may expose optional MIDI control. This audio-only host
-            // sends no note events, so one disconnected input is harmless.
+            // An effect may expose optional MIDI control. Effects receive no
+            // note events, so one disconnected input is harmless.
             if unsafe { count(self.plugin, true) } > 1 || unsafe { count(self.plugin, false) } != 0
             {
                 return Err(Error::new(format!(
@@ -875,7 +901,7 @@ impl Instance {
                 )));
             }
         }
-        Ok(sidechain_channels)
+        Ok(layout)
     }
     fn read_parameters(&mut self) -> Result<()> {
         self.parameters.clear();
@@ -949,13 +975,73 @@ impl fmt::Display for ProcessError {
 }
 impl std::error::Error for ProcessError {}
 
+const MAX_INSTRUMENT_INPUTS: u32 = 4;
+const MAX_INSTRUMENT_OUTPUTS: u32 = 32;
+/// Upper bound of the planar audio channels allocated for one activated plug-in.
+pub const MAX_PORT_CHANNELS: usize = 2 * (MAX_INSTRUMENT_INPUTS + MAX_INSTRUMENT_OUTPUTS) as usize;
+
+/// Channel counts in port order. The first output is the main output; the first
+/// input carries audio only for effects.
+#[derive(Default)]
+struct PortLayout {
+    inputs: Vec<u32>,
+    outputs: Vec<u32>,
+    notes: Option<NoteDialect>,
+}
+
+/// Planar storage and the CLAP descriptions that point into it.
+struct PortBuffers {
+    channels: Vec<Vec<f32>>,
+    pointers: Vec<*mut f32>,
+    buffers: Vec<clap_audio_buffer>,
+}
+impl PortBuffers {
+    fn new(ports: &[u32], max_frames: usize) -> Self {
+        let channels = ports.iter().sum::<u32>() as usize;
+        Self {
+            channels: vec![vec![0.; max_frames]; channels],
+            pointers: vec![ptr::null_mut(); channels],
+            buffers: ports
+                .iter()
+                .map(|&channel_count| clap_audio_buffer {
+                    data32: ptr::null_mut(),
+                    data64: ptr::null_mut(),
+                    channel_count,
+                    latency: 0,
+                    constant_mask: 0,
+                })
+                .collect(),
+        }
+    }
+    /// Silence every port and point the descriptions at the storage. A plug-in
+    /// may have changed what the previous block handed to it.
+    fn prepare(&mut self, frames: usize, constant: bool) {
+        for (channel, pointer) in self.channels.iter_mut().zip(&mut self.pointers) {
+            channel[..frames].fill(0.);
+            *pointer = channel.as_mut_ptr();
+        }
+        let mut first = 0;
+        for buffer in &mut self.buffers {
+            buffer.data32 = unsafe { self.pointers.as_mut_ptr().add(first) };
+            buffer.data64 = ptr::null_mut();
+            buffer.latency = 0;
+            buffer.constant_mask = if constant {
+                (1 << buffer.channel_count) - 1
+            } else {
+                0
+            };
+            first += buffer.channel_count as usize;
+        }
+    }
+}
+
 /// Exclusive, preallocated audio-side proxy. Drop it before its paired owner.
 /// Failures are sticky; dry audio remains unchanged.
 pub struct RealtimePlugin {
     shared: Arc<InstanceCell>,
-    input: [Vec<f32>; 2],
-    output: [Vec<f32>; 2],
-    sidechain: Option<[Vec<f32>; 2]>,
+    inputs: PortBuffers,
+    outputs: PortBuffers,
+    notes: Option<NoteQueue>,
     max_frames: usize,
     steady_time: i64,
     failure: Option<ProcessError>,
@@ -1026,9 +1112,19 @@ impl RealtimePlugin {
         }
         i.context.audio.store(0, Ordering::Relaxed);
     }
+    /// Process an effect in place.
     pub fn process(
         &mut self,
         audio: &mut [[f32; 2]],
+    ) -> std::result::Result<ProcessStatus, ProcessError> {
+        self.process_with_notes(audio, &[])
+    }
+    /// Process in place with notes in time order. An instrument overwrites
+    /// `audio`; effects take no notes.
+    pub fn process_with_notes(
+        &mut self,
+        audio: &mut [[f32; 2]],
+        notes: &[NoteEvent],
     ) -> std::result::Result<ProcessStatus, ProcessError> {
         if let Some(error) = self.failure {
             return Err(error);
@@ -1038,10 +1134,12 @@ impl RealtimePlugin {
         }
         if audio.len() > self.max_frames
             || audio.iter().any(|v| !v[0].is_finite() || !v[1].is_finite())
+            || !notes::valid(notes, audio.len())
+            || (self.notes.is_none() && !notes.is_empty())
         {
             return Err(ProcessError::InvalidBlock);
         }
-        let result = self.process_inner(audio);
+        let result = self.process_inner(audio, notes);
         if let Err(error) = result {
             self.failure = Some(error);
         }
@@ -1050,56 +1148,38 @@ impl RealtimePlugin {
     fn process_inner(
         &mut self,
         audio: &mut [[f32; 2]],
+        notes: &[NoteEvent],
     ) -> std::result::Result<ProcessStatus, ProcessError> {
         let shared = &self.shared;
         let i = unsafe { (&*shared.inner.get()).as_ref().unwrap() };
         check_requests(&i.context)?;
-        for (index, frame) in audio.iter().enumerate() {
-            self.input[0][index] = frame[0];
-            self.input[1][index] = frame[1];
-        }
-        self.output[0][..audio.len()].fill(0.);
-        self.output[1][..audio.len()].fill(0.);
-        let mut input_ptrs = [self.input[0].as_mut_ptr(), self.input[1].as_mut_ptr()];
-        let mut output_ptrs = [self.output[0].as_mut_ptr(), self.output[1].as_mut_ptr()];
-        let mut sidechain_ptrs = [ptr::null_mut(); 2];
-        let mut inputs = [clap_audio_buffer {
-            data32: input_ptrs.as_mut_ptr(),
-            data64: ptr::null_mut(),
-            channel_count: 2,
-            latency: 0,
-            constant_mask: 0,
-        }; 2];
-        if let Some(sidechain) = &mut self.sidechain {
-            for channel in 0..2 {
-                sidechain[channel][..audio.len()].fill(0.);
-                sidechain_ptrs[channel] = sidechain[channel].as_mut_ptr();
+        let instrument = i.ports.notes.is_some();
+        self.inputs.prepare(audio.len(), true);
+        self.outputs.prepare(audio.len(), false);
+        if !instrument {
+            self.inputs.buffers[0].constant_mask = 0;
+            for (index, frame) in audio.iter().enumerate() {
+                self.inputs.channels[0][index] = frame[0];
+                self.inputs.channels[1][index] = frame[1];
             }
-            inputs[1] = clap_audio_buffer {
-                data32: sidechain_ptrs.as_mut_ptr(),
-                data64: ptr::null_mut(),
-                channel_count: i.sidechain_channels,
-                latency: 0,
-                constant_mask: (1 << i.sidechain_channels) - 1,
-            };
         }
-        let mut output = clap_audio_buffer {
-            data32: output_ptrs.as_mut_ptr(),
-            data64: ptr::null_mut(),
-            channel_count: 2,
-            latency: 0,
-            constant_mask: 0,
+        let events = match &mut self.notes {
+            Some(queue) => queue.fill(notes),
+            None => empty_events(),
         };
-        let events = empty_events();
         let output_events = output_events(&i.context);
         let process = clap_process {
             steady_time: self.steady_time,
             frames_count: audio.len() as u32,
             transport: ptr::null(),
-            audio_inputs: inputs.as_ptr(),
-            audio_outputs: &mut output,
-            audio_inputs_count: if self.sidechain.is_some() { 2 } else { 1 },
-            audio_outputs_count: 1,
+            audio_inputs: if self.inputs.buffers.is_empty() {
+                ptr::null()
+            } else {
+                self.inputs.buffers.as_ptr()
+            },
+            audio_outputs: self.outputs.buffers.as_mut_ptr(),
+            audio_inputs_count: self.inputs.buffers.len() as u32,
+            audio_outputs_count: self.outputs.buffers.len() as u32,
             in_events: &events,
             out_events: &output_events,
         };
@@ -1133,19 +1213,23 @@ impl RealtimePlugin {
             _ => return Err(ProcessError::InvalidStatus),
         };
         // CLAP permits a constant channel to write only its first sample.
+        let constant_mask = self.outputs.buffers[0].constant_mask;
         for channel in 0..2 {
-            let count = if output.constant_mask & (1 << channel) != 0 {
+            let count = if constant_mask & (1 << channel) != 0 {
                 1
             } else {
                 audio.len()
             };
-            if self.output[channel][..count].iter().any(|v| !v.is_finite()) {
+            if self.outputs.channels[channel][..count]
+                .iter()
+                .any(|v| !v.is_finite())
+            {
                 return Err(ProcessError::NonFiniteOutput);
             }
         }
         for (index, frame) in audio.iter_mut().enumerate() {
             for (channel, sample) in frame.iter_mut().enumerate() {
-                *sample = self.output[channel][if output.constant_mask & (1 << channel) != 0 {
+                *sample = self.outputs.channels[channel][if constant_mask & (1 << channel) != 0 {
                     0
                 } else {
                     index
@@ -1398,6 +1482,15 @@ unsafe extern "C" fn push_output_event(
         {
             true
         }
+        // Voice endings and generated notes have no destination.
+        CLAP_EVENT_NOTE_ON
+        | CLAP_EVENT_NOTE_OFF
+        | CLAP_EVENT_NOTE_CHOKE
+        | CLAP_EVENT_NOTE_END
+        | CLAP_EVENT_NOTE_EXPRESSION
+        | CLAP_EVENT_MIDI
+        | CLAP_EVENT_MIDI_SYSEX
+        | CLAP_EVENT_MIDI2 => true,
         _ => false,
     }
 }

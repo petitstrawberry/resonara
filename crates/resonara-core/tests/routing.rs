@@ -18,6 +18,7 @@ fn project(samples: Vec<[f32; 2]>) -> Project {
             mute: false,
             solo: false,
             routing: ChannelRouting::default(),
+            instrument: None,
         }],
         ..Project::default()
     }

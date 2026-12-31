@@ -64,6 +64,7 @@ fn clap_smoke(directory: &Path, play: bool) -> Result<()> {
                 samples: Arc::new(samples),
             }],
             routing: Default::default(),
+            instrument: None,
         }],
         ..Default::default()
     };

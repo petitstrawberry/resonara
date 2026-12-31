@@ -11,6 +11,52 @@ use std::{
     },
 };
 
+/// A plug-in of the prepared project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginSlot {
+    /// Flattened track-then-bus insert index.
+    Insert(usize),
+    /// The instrument of a track.
+    Instrument(usize),
+}
+impl PluginSlot {
+    pub fn get(self, project: &Project) -> Option<&crate::ClapInsert> {
+        match self {
+            Self::Insert(slot) => match &project
+                .channel_routings()
+                .flat_map(|routing| &routing.inserts)
+                .nth(slot)?
+                .kind
+            {
+                crate::InsertKind::Clap { plugin } => Some(plugin),
+                _ => None,
+            },
+            Self::Instrument(track) => {
+                Some(&project.tracks.get(track)?.instrument.as_ref()?.plugin)
+            }
+        }
+    }
+    pub fn get_mut(self, project: &mut Project) -> Option<&mut crate::ClapInsert> {
+        match self {
+            Self::Insert(slot) => match &mut project
+                .tracks
+                .iter_mut()
+                .map(|track| &mut track.routing)
+                .chain(project.buses.iter_mut().map(|bus| &mut bus.routing))
+                .flat_map(|routing| &mut routing.inserts)
+                .nth(slot)?
+                .kind
+            {
+                crate::InsertKind::Clap { plugin } => Some(plugin),
+                _ => None,
+            },
+            Self::Instrument(track) => {
+                Some(&mut project.tracks.get_mut(track)?.instrument.as_mut()?.plugin)
+            }
+        }
+    }
+}
+
 enum PreparedUpdate {
     Graph(Box<Engine>),
     Sources {
@@ -42,7 +88,7 @@ impl Drop for Slots {
 /// before dropping this owner, just as for Engine::take_plugin_owners.
 pub struct Playback {
     slots: Arc<Slots>,
-    owners: HashMap<usize, Vec<(usize, PluginOwner)>>,
+    owners: HashMap<usize, Vec<(PluginSlot, PluginOwner)>>,
     project: Project,
     current: usize,
     device_rate: u32,
@@ -145,9 +191,23 @@ impl Playback {
                 .filter(|(slot, insert)| {
                     !insert.bypass
                         && matches!(insert.kind, crate::InsertKind::Clap { .. })
-                        && !owners.iter().any(|(index, _)| index == slot)
+                        && !owners
+                            .iter()
+                            .any(|(owned, _)| *owned == PluginSlot::Insert(*slot))
                 })
-                .count() as u32;
+                .count()
+                + project
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .filter(|(track, item)| {
+                        item.instrument.is_some()
+                            && !owners
+                                .iter()
+                                .any(|(owned, _)| *owned == PluginSlot::Instrument(*track))
+                    })
+                    .count();
+            let missing = missing as u32;
             self.controls
                 .unavailable_plugins
                 .store(missing, Ordering::Relaxed);
@@ -177,6 +237,7 @@ impl Playback {
         controls.playing = self.controls.playing.clone();
         controls.error = self.controls.error.clone();
         controls.metronome = self.controls.metronome.clone();
+        controls.keys = self.controls.keys.clone();
         let next_controls = engine.controls.clone();
         self.close_editors()?;
         let owners = engine.take_keyed_plugin_owners();
@@ -221,9 +282,9 @@ impl Playback {
             .store(Box::into_raw(update), Ordering::Release);
     }
 
-    /// Slot is the flattened track-then-bus insert index in this generation.
+    /// Slots refer to this generation.
     /// Replacements close windows before retiring their exact DSP instances.
-    pub fn open_editor(&self, slot: usize) -> Result<bool> {
+    pub fn open_editor(&self, slot: PluginSlot) -> Result<bool> {
         let owner = self
             .owners
             .get(&self.current)
@@ -255,7 +316,7 @@ impl Playback {
     pub fn poll_plugins(
         &mut self,
         force: bool,
-    ) -> Result<Vec<(usize, crate::plugins::ClapInsert)>> {
+    ) -> Result<Vec<(PluginSlot, crate::plugins::ClapInsert)>> {
         for owners in self.owners.values() {
             for (_, owner) in owners {
                 owner.service_main_thread()?;
@@ -264,15 +325,7 @@ impl Playback {
         let mut changes = Vec::new();
         if let Some(owners) = self.owners.get(&self.current) {
             for (slot, owner) in owners {
-                let previous = self
-                    .project
-                    .channel_routings()
-                    .flat_map(|r| &r.inserts)
-                    .nth(*slot);
-                if let Some(crate::Insert {
-                    kind: crate::InsertKind::Clap { plugin },
-                    ..
-                }) = previous
+                if let Some(plugin) = slot.get(&self.project)
                     && let Some(next) = crate::plugins::snapshot_live(owner, plugin, force)?
                     && next != *plugin
                 {
@@ -281,18 +334,8 @@ impl Playback {
             }
         }
         for (slot, next) in &changes {
-            if let Some(insert) = self
-                .project
-                .tracks
-                .iter_mut()
-                .map(|t| &mut t.routing)
-                .chain(self.project.buses.iter_mut().map(|b| &mut b.routing))
-                .flat_map(|r| &mut r.inserts)
-                .nth(*slot)
-            {
-                insert.kind = crate::InsertKind::Clap {
-                    plugin: next.clone(),
-                };
+            if let Some(plugin) = slot.get_mut(&mut self.project) {
+                *plugin = next.clone();
             }
         }
         Ok(changes)
@@ -377,10 +420,11 @@ fn same_structure(a: &Project, b: &Project) -> bool {
         && a.time_signature == b.time_signature
         && a.tracks.len() == b.tracks.len()
         && a.buses.len() == b.buses.len()
-        && a.tracks
-            .iter()
-            .zip(&b.tracks)
-            .all(|(a, b)| same_routing(&a.routing, &b.routing))
+        && a.tracks.iter().zip(&b.tracks).all(|(a, b)| {
+            same_routing(&a.routing, &b.routing)
+                && a.instrument.as_ref().map(|i| &i.plugin)
+                    == b.instrument.as_ref().map(|i| &i.plugin)
+        })
         && a.buses
             .iter()
             .zip(&b.buses)
@@ -389,7 +433,8 @@ fn same_structure(a: &Project, b: &Project) -> bool {
 fn same_sources(a: &Project, b: &Project) -> bool {
     a.tracks.len() == b.tracks.len()
         && a.tracks.iter().zip(&b.tracks).all(|(a, b)| {
-            a.clips.len() == b.clips.len()
+            a.instrument.as_ref().map(|i| &i.regions) == b.instrument.as_ref().map(|i| &i.regions)
+                && a.clips.len() == b.clips.len()
                 && a.clips.iter().zip(&b.clips).all(|(a, b)| {
                     a.start == b.start
                         && a.frames == b.frames

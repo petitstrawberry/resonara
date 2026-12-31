@@ -22,6 +22,7 @@ fn project(clip: Clip) -> Project {
             mute: false,
             solo: false,
             routing: Default::default(),
+            instrument: None,
         }],
         ..Project::default()
     }

@@ -195,6 +195,14 @@ impl Project {
         let mut nodes = edges.checked_add(1).ok_or("Routing size overflow")?;
         let mut delay_bytes = 0usize;
         let mut plugin_state_bytes = 0usize;
+        for instrument in self.tracks.iter().filter_map(|t| t.instrument.as_ref()) {
+            plugin_state_bytes = plugin_state_bytes
+                .checked_add(instrument.plugin.state.len())
+                .ok_or("CLAP state size overflow")?;
+            if plugin_state_bytes > crate::plugins::MAX_PROJECT_STATE_BYTES {
+                return Err("Project CLAP state storage budget exceeded".into());
+            }
+        }
         for routing in self
             .tracks
             .iter()
@@ -358,10 +366,16 @@ impl Project {
         };
         // Reserve track source/fader pairs first for compatibility with the old
         // flat graph's IDs; bus source/fader pairs follow, then master/inserts.
-        for track in 0..self.tracks.len() {
+        for (track, channel) in self.tracks.iter().enumerate() {
             graph.nodes.push(Node {
                 id: NodeId(graph.nodes.len() as u64),
-                processor: Processor::TrackSource { track },
+                processor: match &channel.instrument {
+                    Some(instrument) => Processor::Instrument {
+                        track,
+                        plugin: instrument.plugin.clone(),
+                    },
+                    None => Processor::TrackSource { track },
+                },
             });
             graph.nodes.push(Node {
                 id: NodeId(graph.nodes.len() as u64),

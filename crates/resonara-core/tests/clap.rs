@@ -100,6 +100,7 @@ fn project(plugin: ClapInsert, bypass: bool) -> Project {
                 }],
                 ..Default::default()
             },
+            instrument: None,
         }],
         ..Project::default()
     }

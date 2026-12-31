@@ -6,18 +6,24 @@ use scarlet_ui::{ComponentElement, Element, prelude::*};
 use std::any::Any;
 
 #[cfg(target_os = "macos")]
+#[path = "../../../shared/editor/cocoa.rs"]
 pub mod cocoa;
 #[cfg(any(target_os = "macos", target_os = "scarlet", test))]
+#[path = "../../../shared/editor/embedded.rs"]
 mod embedded;
+#[path = "../../../shared/editor/knob.rs"]
 mod knob;
 mod response;
 #[cfg(target_os = "scarlet")]
+#[path = "../../../shared/editor/sws.rs"]
 pub mod sws;
 #[cfg(test)]
 mod tests;
 
 pub const PLUGIN_ID: &str = "org.resonara.freeverb";
-pub const PARAMETER_IDS: [u32; 5] = [0, 1, 2, 3, 4];
+pub const TITLE: &str = "Freeverb";
+pub const PARAMETERS: usize = 5;
+pub const PARAMETER_IDS: [u32; PARAMETERS] = [0, 1, 2, 3, 4];
 pub const DEFAULTS: [f64; 5] = [0.3, 1., 0.5, 0.5, 1.];
 /// The size of the editor in logical pixels.
 pub const WIDTH: u32 = 640;
@@ -64,6 +70,10 @@ impl Preset {
         presets.find(|preset| preset.values().map(format_value) == shown)
     }
 }
+
+/// The name that the shared embedding uses.
+#[cfg(any(target_os = "macos", target_os = "scarlet", test))]
+use FreeverbEditor as Editor;
 
 #[derive(Clone)]
 pub struct FreeverbEditor {
@@ -127,7 +137,15 @@ impl FreeverbEditor {
         let value = self.parameters[index].clone();
         VStack::new((
             Text::new(name).font_size(12.).bold(),
-            knob::knob(name, value.clone(), self.opened[index], color, 60.).help(hint),
+            knob::knob(
+                name,
+                value.clone(),
+                self.opened[index],
+                format_value,
+                color,
+                60.,
+            )
+            .help(hint),
             NumberField::new(value)
                 .range(0.0..=1.0)
                 .step(0.01)

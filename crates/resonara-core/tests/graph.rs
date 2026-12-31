@@ -79,6 +79,7 @@ fn project(samples: Vec<[f32; 2]>) -> Project {
             mute: false,
             solo: false,
             routing: resonara_core::ChannelRouting::default(),
+            instrument: None,
         }],
         master: 1.,
         ..Project::default()

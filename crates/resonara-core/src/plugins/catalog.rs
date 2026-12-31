@@ -14,6 +14,7 @@ pub struct ClapChoice {
 #[derive(Default)]
 pub struct ClapCatalog {
     pub effects: Vec<ClapChoice>,
+    pub instruments: Vec<ClapChoice>,
     pub warnings: Vec<String>,
 }
 
@@ -242,33 +243,33 @@ fn catalog(index: &Index) -> ClapCatalog {
         match descriptors {
             Ok(descriptors) => {
                 for descriptor in descriptors {
-                    if descriptor.features.iter().any(|f| f == "audio-effect")
-                        && !descriptor
-                            .features
-                            .iter()
-                            .any(|f| f == "instrument" || f == "note-effect")
-                    {
-                        if result.effects.len() >= MAX_LIBRARIES {
-                            result
-                                .warnings
-                                .push("CLAP effect listing limit reached".into());
-                            return result;
-                        }
-                        result.effects.push(ClapChoice {
-                            library: library.clone(),
-                            plugin_id: descriptor.id,
-                            name: descriptor.name,
-                            vendor: descriptor.vendor,
-                        });
+                    let list = if descriptor.is_instrument() {
+                        &mut result.instruments
+                    } else if descriptor.is_audio_effect() {
+                        &mut result.effects
+                    } else {
+                        continue;
+                    };
+                    if list.len() >= MAX_LIBRARIES {
+                        result.warnings.push("CLAP listing limit reached".into());
+                        return result;
                     }
+                    list.push(ClapChoice {
+                        library: library.clone(),
+                        plugin_id: descriptor.id,
+                        name: descriptor.name,
+                        vendor: descriptor.vendor,
+                    });
                 }
             }
             Err(error) => result.warnings.push(format!("{library}: {error}")),
         }
     }
-    result.effects.sort_by(|a, b| {
-        (&a.name, &a.library, &a.plugin_id).cmp(&(&b.name, &b.library, &b.plugin_id))
-    });
+    for list in [&mut result.effects, &mut result.instruments] {
+        list.sort_by(|a, b| {
+            (&a.name, &a.library, &a.plugin_id).cmp(&(&b.name, &b.library, &b.plugin_id))
+        });
+    }
     result
 }
 

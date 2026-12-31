@@ -89,6 +89,7 @@ fn main() -> Result<()> {
                 samples,
             }],
             routing: Default::default(),
+            instrument: None,
         }],
         ..Default::default()
     };
