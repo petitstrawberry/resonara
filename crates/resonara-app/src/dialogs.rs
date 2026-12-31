@@ -88,11 +88,11 @@ impl Daw {
                 "Import",
                 "WAV, MP3, FLAC, AIFF, OGG, M4A, AAC or CAF · mono or stereo",
             ),
-            FileAction::Open => ("Open project", "Open", "Resonara project files (.json)"),
+            FileAction::Open => ("Open project", "Open", "Resonara project files (.resonara)"),
             FileAction::Save => (
                 "Save project",
                 "Save",
-                "The project embeds its source audio, so a long session makes a large file",
+                "The file holds the project and its audio, so it can be moved on its own",
             ),
             FileAction::Export => (
                 "Export mixdown",

@@ -1666,7 +1666,7 @@ impl Daw {
                 .unwrap_or_else(|| {
                     (
                         std::env::current_dir().unwrap_or_default(),
-                        "session.resonara.json".into(),
+                        "session.resonara".into(),
                     )
                 })
         } else {
@@ -1712,7 +1712,7 @@ impl Daw {
                         .map(|e| (*e).into())
                         .collect(),
                     FileAction::Export => vec!["wav".into()],
-                    _ => vec!["json".into()],
+                    _ => vec![resonara_core::package::EXTENSION.into()],
                 },
             }];
             self.model.borrow_mut().picker = Some((action, options.show(owner)));
@@ -1759,11 +1759,7 @@ impl Daw {
                             .is_some_and(|e| e.eq_ignore_ascii_case("wav")),
                         ".wav",
                     ),
-                    _ => (
-                        path.extension()
-                            .is_some_and(|e| e.eq_ignore_ascii_case("json")),
-                        ".json",
-                    ),
+                    _ => (resonara_core::package::supported_path(&path), ".resonara"),
                 };
                 if !path.is_absolute() || path.is_dir() || !supported {
                     self.picker_failed(format!("Choose an absolute {kind} file path"));
@@ -1805,7 +1801,9 @@ impl Daw {
                                 FileAction::Import => {
                                     resonara_core::audio::supported_path(&e.path())
                                 }
-                                FileAction::Open => name.ends_with(".json"),
+                                FileAction::Open => {
+                                    resonara_core::package::supported_path(&e.path())
+                                }
                                 _ => true,
                             };
                         if !allowed || name.starts_with('.') {
@@ -1862,6 +1860,14 @@ impl Daw {
         }
         self.start_io(action, path);
     }
+        let path = if action == FileAction::Save && !resonara_core::package::supported_path(&path) {
+            let mut name = path.into_os_string();
+            name.push(".");
+            name.push(resonara_core::package::EXTENSION);
+            PathBuf::from(name)
+        } else {
+            path
+        };
     fn start_io(&self, action: FileAction, path: PathBuf) {
         self.poll_native_editors(true);
         self.native_edit_group.set(false);
@@ -2588,8 +2594,8 @@ fn smoke() -> Result<()> {
             bypass_automation: Default::default(),
         });
     }
-    p.save(&dir.join("smoke.resonara.json"))?;
-    let mut p = Project::load(&dir.join("smoke.resonara.json"))?;
+    p.save(&dir.join("smoke.resonara"))?;
+    let mut p = Project::load(&dir.join("smoke.resonara"))?;
     p.export_wav(&dir.join("smoke.wav"))?;
     let mut a = Audio::start(&p, 0)?;
     let transport = a.controls.position.clone();

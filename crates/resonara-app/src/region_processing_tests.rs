@@ -163,7 +163,7 @@ fn processed_region_and_existing_edit_metadata_survive_save_load_and_export() {
     ready_job(&app);
     app.poll_region_processing();
     let project = app.model.borrow().project.clone();
-    let path = scratch.0.join("edited.resonara.json");
+    let path = scratch.0.join("edited.resonara");
     project.save(&path).unwrap();
     let loaded = Project::load(&path).unwrap();
     let clip = &loaded.tracks[0].clips[0];

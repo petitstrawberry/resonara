@@ -63,8 +63,8 @@ key ctrl+d
 key m
 file_dialog ctrl+i "$PWD/artifacts/smoke.wav"
 sleep 2
-file_dialog ctrl+s "$run_dir/session.resonara.json"
-wait_file "$run_dir/session.resonara.json"
+file_dialog ctrl+s "$run_dir/session.resonara"
+wait_file "$run_dir/session.resonara"
 file_dialog ctrl+e "$run_dir/mix.wav"
 wait_file "$run_dir/mix.wav"
 sleep 1
@@ -77,9 +77,10 @@ import -window "$window" "$run_dir/resonara-edited.png"
 python3 - "$run_dir" <<'PYTEST'
 import json
 import sys
+import zipfile
 from pathlib import Path
 run=Path(sys.argv[1])
-p=json.loads((run/'session.resonara.json').read_text())
+p=json.loads(zipfile.ZipFile(run/'session.resonara').read('project.json'))
 assert len(p['tracks'])==5, f"Expected import+duplicate: {len(p['tracks'])} tracks"
 assert len(p['tracks'][0]['clips'])==2, 'Split did not execute'
 assert p['tracks'][1]['mute'], 'Mute did not execute'

@@ -44,9 +44,16 @@ admission budgets.
 
 ## Persistent session model
 
-`Track.routing: ChannelRouting` and `Project.buses: Vec<Bus>` use serde defaults.
-Old version-1 JSON with neither field loads as the unchanged direct-to-master
-mix. New saves retain bus identities/names/kinds, gain/pan/mute, inserts, routing
+A project file (`.resonara`) is a ZIP archive written by `package.rs`. Its
+`project.json` is the serialized `Project`, in which each clip has the path of
+its audio, such as `audio/1.wav`, in place of the samples. Clips that share a
+source share the entry. Sources are written as mono or stereo WAV in the
+narrowest of 16-bit, 24-bit and float that holds them exactly, at the project's
+sample rate and uncompressed. Any format that can be imported is read there, so
+an archive made by other means can hold FLAC.
+
+`Track.routing: ChannelRouting` and `Project.buses: Vec<Bus>` describe the
+routing. Saves retain bus identities/names/kinds, gain/pan/mute, inserts, routing
 destinations, send levels, pre/post choices, enabled flags, and bypass flags.
 
 `ChannelRouting` contains ordered `inserts`, one `output` (`Master` or
@@ -128,11 +135,6 @@ Internal audio still uses stereo frame storage; mono imports duplicate their
 single channel exactly. Split/trim/cloning and project save/load retain this
 metadata. Validation rejects unsupported channel counts and mono-marked buffers
 with unequal channels, so a one-lane waveform cannot hide a second channel.
-
-Older JSON projects omitted channel count and deserialize as stereo (2). Their
-original mono/stereo provenance cannot be recovered safely from equal samples:
-a stereo file may legitimately contain identical channels. Equal stereo imports
-therefore remain stereo. This additive metadata does not change rendered audio.
 
 ## Stereo meter telemetry
 
@@ -230,7 +232,7 @@ callbacks. The previous default mixer is checked against an independent flat
 sample oracle at 44.1/48/96 kHz, alongside existing split/save/export regressions.
 Independent review adds varied-DAG sample-oracle checks, pause/resume, partial
 output, hard EOF and nonfinite fail-stop tests. Persistent routing tests cover
-legacy JSON defaults, save/load/export parity, insert order and bypass, pre/post
+save/load/export parity, insert order and bypass, pre/post
 send levels and pan, disabled sends, named chained buses, live bus controls and
 stereo meters, mute/solo tap gates, repair on bus deletion, invalid/disabled
 feedback, and shared stateful processing counts. The allocator audit also covers

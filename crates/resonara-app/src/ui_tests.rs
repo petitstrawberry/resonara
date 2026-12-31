@@ -506,7 +506,7 @@ fn letters_are_text_in_a_field_and_shortcuts_elsewhere() {
 fn the_save_shortcut_opens_the_sheet_with_an_unchanged_name() {
     let s = Daw::new(project());
     let mut ui = Screen::new(&s, WIDE);
-    s.filename.set("song.resonara.json".into());
+    s.filename.set("song.resonara".into());
     s.open_fallback(FileAction::Save);
     ui.settle();
     let name = s.filename.get();

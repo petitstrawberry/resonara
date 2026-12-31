@@ -7,7 +7,7 @@ use std::{
 };
 use symphonia::core::{
     formats::{TrackType, probe::Hint},
-    io::MediaSourceStream,
+    io::{MediaSource, MediaSourceStream},
 };
 pub const EXTENSIONS: &[&str] = &[
     "wav", "wave", "mp3", "flac", "aif", "aiff", "aifc", "ogg", "oga", "m4a", "mp4", "aac", "caf",
@@ -23,7 +23,9 @@ pub(crate) struct Decoded {
     pub samples: Vec<[f32; 2]>,
 }
 pub(crate) fn read_wav(path: &Path) -> Result<Decoded> {
-    let mut r = wav::open(path)?;
+    decode_wav(wav::open(path)?)
+}
+fn decode_wav(mut r: hound::WavReader<impl Read>) -> Result<Decoded> {
     let spec = r.spec();
     if !(1..=2).contains(&spec.channels) || spec.sample_rate == 0 {
         return Err("Only mono/stereo WAV is supported".into());
@@ -51,15 +53,31 @@ pub(crate) fn read_wav(path: &Path) -> Result<Decoded> {
 }
 pub(crate) fn read(path: &Path) -> Result<Decoded> {
     let mut file = File::open(path)?;
-    let mut header = [0u8; 12];
-    let read = file.read(&mut header)?;
-    if read == 12 && &header[..4] == b"RIFF" && &header[8..] == b"WAVE" {
+    if is_wav(&mut file)? {
         return read_wav(path);
     }
-    file.rewind()?;
-    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    decode_media(file, path.extension().and_then(|s| s.to_str()))
+}
+/// Decode audio that is not a file of its own.
+pub(crate) fn decode(
+    mut input: std::io::Cursor<Vec<u8>>,
+    extension: Option<&str>,
+) -> Result<Decoded> {
+    if is_wav(&mut input)? {
+        return decode_wav(hound::WavReader::new(input)?);
+    }
+    decode_media(input, extension)
+}
+fn is_wav(input: &mut (impl Read + Seek)) -> Result<bool> {
+    let mut header = [0u8; 12];
+    let read = input.read(&mut header)?;
+    input.rewind()?;
+    Ok(read == 12 && &header[..4] == b"RIFF" && &header[8..] == b"WAVE")
+}
+fn decode_media(input: impl MediaSource + 'static, extension: Option<&str>) -> Result<Decoded> {
+    let stream = MediaSourceStream::new(Box::new(input), Default::default());
     let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+    if let Some(ext) = extension {
         hint.with_extension(ext);
     }
     let mut format = symphonia::default::get_probe().probe(

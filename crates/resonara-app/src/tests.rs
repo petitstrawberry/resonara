@@ -306,7 +306,7 @@ fn playing_save_export_and_import_keep_transport_running_during_io() {
     for action in [FileAction::Save, FileAction::Export, FileAction::Import] {
         let s = Daw::new(project());
         let path = temp.0.join(match action {
-            FileAction::Save => "live.json",
+            FileAction::Save => "live.resonara",
             FileAction::Export => "live.wav",
             _ => "import.wav",
         });
@@ -485,13 +485,13 @@ fn snapshot_restore_clamps_missing_track_and_clip_selection() {
     let mut snapshot = Daw::snapshot(&s.model.borrow());
     snapshot.selected = 99;
     snapshot.clip = Some(99);
-    snapshot.path = Some(PathBuf::from("restored.resonara.json"));
+    snapshot.path = Some(PathBuf::from("restored.resonara"));
     Daw::restore(&mut s.model.borrow_mut(), snapshot);
     assert_eq!(s.model.borrow().selected, 1);
     assert_eq!(s.model.borrow().clip, None);
     assert_eq!(
         s.model.borrow().current_path.as_deref(),
-        Some(Path::new("restored.resonara.json"))
+        Some(Path::new("restored.resonara"))
     );
 }
 
@@ -575,7 +575,7 @@ fn pending_io_blocks_edits_undo_redo_mixer_pointer_keyboard_and_close() {
 fn failed_edit_restores_project_selection_path_and_history() {
     let s = Daw::new(project());
     s.choose(1, Some(0));
-    s.model.borrow_mut().current_path = Some(PathBuf::from("original.resonara.json"));
+    s.model.borrow_mut().current_path = Some(PathBuf::from("original.resonara"));
     let before = Daw::snapshot(&s.model.borrow());
     s.edit("Rejected edit", |m| {
         m.project.tracks.clear();
@@ -634,7 +634,7 @@ pub(super) fn finish_io(s: &Daw) {
 #[test]
 fn failed_import_and_open_preserve_project_and_clear_continuations() {
     let temp = Temp::new();
-    let corrupt = temp.0.join("corrupt.json");
+    let corrupt = temp.0.join("corrupt.resonara");
     std::fs::write(&corrupt, "not a project").unwrap();
     for (action, path) in [
         (FileAction::Import, temp.0.join("missing.wav")),
@@ -642,7 +642,7 @@ fn failed_import_and_open_preserve_project_and_clear_continuations() {
     ] {
         let s = Daw::new(project());
         s.choose(1, Some(0));
-        s.model.borrow_mut().current_path = Some(temp.0.join("original.json"));
+        s.model.borrow_mut().current_path = Some(temp.0.join("original.resonara"));
         let before = Daw::snapshot(&s.model.borrow());
         s.open_after_save.set(true);
         s.close_after_save.set(true);
@@ -660,8 +660,8 @@ fn failed_import_and_open_preserve_project_and_clear_continuations() {
 #[test]
 fn save_then_open_continuation_waits_for_save_and_loads_requested_project() {
     let temp = Temp::new();
-    let saved_path = temp.0.join("saved.json");
-    let opened_path = temp.0.join("opened.json");
+    let saved_path = temp.0.join("saved.resonara");
+    let opened_path = temp.0.join("opened.resonara");
     let s = Daw::new(project());
     s.mix(0, Some(0.55), Some(0.25), None);
     s.finish_mix();
@@ -717,7 +717,7 @@ fn failed_save_keeps_dirty_state_and_does_not_continue_open_or_close() {
     submit(
         &s,
         FileAction::Save,
-        &temp.0.join("missing-parent/session.json"),
+        &temp.0.join("missing-parent/session.resonara"),
     );
     finish_io(&s);
     assert_snapshot(&s.model.borrow(), &before);
@@ -1162,7 +1162,7 @@ fn no_op_or_reverted_mixer_gestures_do_not_create_history() {
 #[test]
 fn save_uses_current_path_and_commits_pending_mixer_change() {
     let temp = Temp::new();
-    let path = temp.0.join("existing.json");
+    let path = temp.0.join("existing.resonara");
     let s = Daw::new(project());
     s.model.borrow().project.save(&path).unwrap();
     s.model.borrow_mut().current_path = Some(path.clone());
@@ -1198,14 +1198,14 @@ fn save_as_association_survives_ordinary_undo_and_redo() {
     for previously_saved in [false, true] {
         let s = Daw::new(project());
         if previously_saved {
-            let old_path = temp.0.join("old-association.json");
+            let old_path = temp.0.join("old-association.resonara");
             s.model.borrow().project.save(&old_path).unwrap();
             s.model.borrow_mut().current_path = Some(old_path);
         }
         let original = s.model.borrow().project.clone();
         s.duplicate();
         let edited = s.model.borrow().project.clone();
-        let path = temp.0.join(format!("save-as-{previously_saved}.json"));
+        let path = temp.0.join(format!("save-as-{previously_saved}.resonara"));
         submit(&s, FileAction::Save, &path);
         finish_io(&s);
         assert!(!s.dirty());
@@ -1267,7 +1267,7 @@ fn save_and_export_preserve_timeline_zoom_scroll_and_cursor() {
     let s = Daw::new(project());
     let expected = set_detail_view(&s);
     for (action, name) in [
-        (FileAction::Save, "viewport-session.json"),
+        (FileAction::Save, "viewport-session.resonara"),
         (FileAction::Export, "viewport-mix.wav"),
     ] {
         let path = temp.0.join(name);
@@ -1282,12 +1282,15 @@ fn save_and_export_preserve_timeline_zoom_scroll_and_cursor() {
 #[test]
 fn failed_file_operations_preserve_timeline_zoom_scroll_and_cursor() {
     let temp = Temp::new();
-    let invalid = temp.0.join("invalid-project.json");
+    let invalid = temp.0.join("invalid-project.resonara");
     std::fs::write(&invalid, "invalid project").unwrap();
     for (action, path) in [
         (FileAction::Import, temp.0.join("missing.wav")),
         (FileAction::Open, invalid),
-        (FileAction::Save, temp.0.join("missing-parent/session.json")),
+        (
+            FileAction::Save,
+            temp.0.join("missing-parent/session.resonara"),
+        ),
         (FileAction::Export, temp.0.join("missing-parent/mix.wav")),
     ] {
         let s = Daw::new(project());
@@ -1872,7 +1875,7 @@ fn write_source_channel_wav(path: &Path, channels: u16, samples: &[[f32; 2]]) {
 }
 
 #[test]
-fn source_channel_import_clone_split_trim_save_open_and_legacy_loading_preserve_audio() {
+fn source_channel_import_clone_split_trim_save_and_open_preserve_audio() {
     use resonara_core::{Controls, Engine};
     let temp = Temp::new();
     let mono = [
@@ -1951,7 +1954,7 @@ fn source_channel_import_clone_split_trim_save_open_and_legacy_loading_preserve_
         stereo.into_iter().flatten().collect::<Vec<_>>().as_slice()
     );
 
-    let path = temp.0.join("source-channel-session.json");
+    let path = temp.0.join("source-channel-session.resonara");
     submit(&s, FileAction::Save, &path);
     finish_io(&s);
     s.edit("Remove imported tracks", |m| {
@@ -1961,33 +1964,6 @@ fn source_channel_import_clone_split_trim_save_open_and_legacy_loading_preserve_
     submit(&s, FileAction::Open, &path);
     finish_io(&s);
     assert_project(&s.model.borrow().project, &expected);
-    let json = std::fs::read_to_string(&path).unwrap();
-    assert!(json.contains("\"source_channels\":1"));
-    assert!(json.contains("\"source_channels\":2"));
-    let legacy = json
-        .replace("\"source_channels\":1,", "")
-        .replace("\"source_channels\":2,", "");
-    assert!(!legacy.contains("source_channels"));
-    let legacy_path = temp.0.join("legacy-channel-session.json");
-    std::fs::write(&legacy_path, legacy).unwrap();
-    let loaded = Project::load(&legacy_path).unwrap();
-    assert!(
-        loaded
-            .tracks
-            .iter()
-            .flat_map(|t| &t.clips)
-            .all(|c| c.source_channels == 2)
-    );
-    for (old, new) in expected.tracks.iter().zip(&loaded.tracks) {
-        for (a, b) in old.clips.iter().zip(&new.clips) {
-            assert_eq!(a.samples, b.samples);
-        }
-    }
-    let mut old_audio = [0.; 32];
-    let mut legacy_audio = [0.; 32];
-    Engine::new(&expected, Arc::new(Controls::new(&expected)), 48000, 0).render(&mut old_audio, 2);
-    Engine::new(&loaded, Arc::new(Controls::new(&loaded)), 48000, 0).render(&mut legacy_audio, 2);
-    assert_eq!(legacy_audio, old_audio);
 }
 
 #[test]
@@ -2788,20 +2764,20 @@ fn native_picker_invalid_path_error_and_retry_preserve_association() {
     let s = Daw::new(project());
     s.mix(0, Some(0.6), None, None);
     s.finish_mix();
-    s.model.borrow_mut().current_path = Some(temp.0.join("old.json"));
+    s.model.borrow_mut().current_path = Some(temp.0.join("old.resonara"));
     let before = Daw::snapshot(&s.model.borrow());
     for result in [
         Ok(FileDialogOutcome::Selected(vec![])),
         Ok(FileDialogOutcome::Selected(vec![
-            PathBuf::from("relative.json").into(),
+            PathBuf::from("relative.resonara").into(),
         ])),
         Ok(FileDialogOutcome::Selected(vec![
             temp.0.join("wrong.wav").into(),
         ])),
         Ok(FileDialogOutcome::Selected(vec![temp.0.clone().into()])),
         Ok(FileDialogOutcome::Selected(vec![
-            temp.0.join("one.json").into(),
-            temp.0.join("two.json").into(),
+            temp.0.join("one.resonara").into(),
+            temp.0.join("two.resonara").into(),
         ])),
         Err(FileDialogError::Platform("IPC disconnected".into())),
         Err(FileDialogError::OwnerClosed),
@@ -2815,7 +2791,7 @@ fn native_picker_invalid_path_error_and_retry_preserve_association() {
         assert!(!s.close_after_save.get() && !s.open_after_save.get());
         assert!(!s.dialog_error.get().is_empty());
     }
-    let saved = temp.0.join("retry.json");
+    let saved = temp.0.join("retry.resonara");
     s.apply_picker_result(
         FileAction::Save,
         Ok(FileDialogOutcome::Selected(vec![saved.clone().into()])),
@@ -2829,7 +2805,7 @@ fn native_picker_invalid_path_error_and_retry_preserve_association() {
 #[test]
 fn native_selection_routes_all_four_actions_through_transactional_io() {
     let temp = Temp::new();
-    let json = temp.0.join("session.json");
+    let json = temp.0.join("session.resonara");
     let wav = temp.0.join("audio.wav");
     let s = Daw::new(project());
     let before = s.model.borrow().project.clone();
@@ -2869,7 +2845,7 @@ fn native_selected_io_failure_keeps_dirty_session_and_allows_retry() {
     s.finish_mix();
     let before = Daw::snapshot(&s.model.borrow());
     s.close_after_save.set(true);
-    let bad = temp.0.join("missing/session.json");
+    let bad = temp.0.join("missing/session.resonara");
     s.apply_picker_result(
         FileAction::Save,
         Ok(FileDialogOutcome::Selected(vec![bad.into()])),
@@ -2881,7 +2857,7 @@ fn native_selected_io_failure_keeps_dirty_session_and_allows_retry() {
     s.apply_picker_result(
         FileAction::Save,
         Ok(FileDialogOutcome::Selected(vec![
-            temp.0.join("retry.json").into(),
+            temp.0.join("retry.resonara").into(),
         ])),
     );
     finish_io(&s);
@@ -2889,11 +2865,24 @@ fn native_selected_io_failure_keeps_dirty_session_and_allows_retry() {
 }
 
 #[test]
+fn saving_under_a_typed_name_adds_the_extension() {
+    let temp = Temp::new();
+    let s = Daw::new(project());
+    for (typed, written) in [("song", "song.resonara"), ("mix.v2", "mix.v2.resonara")] {
+        submit(&s, FileAction::Save, &temp.0.join(typed));
+        finish_io(&s);
+        let path = temp.0.join(written);
+        assert_eq!(s.model.borrow().current_path.as_deref(), Some(&*path));
+        Project::load(&path).unwrap();
+    }
+}
+
+#[test]
 fn unsupported_native_picker_keeps_existing_browser_and_save_continuation() {
     let temp = Temp::new();
     let s = Daw::new(project());
     s.path.set(temp.0.to_string_lossy().into());
-    s.filename.set("session.json".into());
+    s.filename.set("session.resonara".into());
     s.close_after_save.set(true);
     s.apply_picker_result(
         FileAction::Save,
@@ -3236,7 +3225,7 @@ fn native_audio_import_filter_does_not_weaken_project_or_export_filters() {
     let temp = Temp::new();
     for (action, path) in [
         (FileAction::Import, PathBuf::from("relative.mp3")),
-        (FileAction::Import, temp.0.join("session.json")),
+        (FileAction::Import, temp.0.join("session.resonara")),
         (FileAction::Import, temp.0.join("unsupported.wma")),
         (FileAction::Export, temp.0.join("mix.mp3")),
         (FileAction::Open, temp.0.join("audio.mp3")),
@@ -3420,7 +3409,7 @@ fn routing_save_open_and_export_use_the_same_session_graph() {
     s.add_send(RoutingTarget::Track(1), id);
     s.edit_send(RoutingTarget::Track(1), 0, routing::SendEdit::PrePost);
     let expected = s.model.borrow().project.clone();
-    let saved = temp.0.join("routing.json");
+    let saved = temp.0.join("routing.resonara");
     submit(&s, FileAction::Save, &saved);
     finish_io(&s);
     assert_project(&Project::load(&saved).unwrap(), &expected);
@@ -3630,7 +3619,7 @@ fn clap_generic_editor_roundtrips_opaque_state_and_undoes_parameter_change() {
         panic!("Expected CLAP insert");
     }
     let temp = Temp::new();
-    let path = temp.0.join("clap-session.json");
+    let path = temp.0.join("clap-session.resonara");
     s.model.borrow().project.save(&path).unwrap();
     assert_project(&Project::load(&path).unwrap(), &s.model.borrow().project);
     s.undo(false);
