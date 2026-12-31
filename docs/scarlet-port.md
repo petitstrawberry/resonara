@@ -14,31 +14,18 @@ the existing in-app browser is used on Scarlet.
 
 ## Dependencies and build
 
-ScarletUI is pinned to `2e5e96a5c29086c3b555c85f7835e81ecf529290`, including
-its merged Canvas resize fix. The former renderer patch is removed. The SWS
-protocol package under `vendor/sws-protocol` is updated to library
-sources from Scarlet `0639a916dfd652e9b2c1ea740cacc1c09743d9eb` (version 13).
-Both ScarletUI and its SWS client resolve to that one protocol package.
+ScarletUI is pinned to `ff535a98d6572d8df406933e0027d3034d46d3ad`. The SWS
+protocol, `sws-client`, `sas-client` and `scarlet-os` all come from the Scarlet
+revision that ScarletUI and SGFX require,
+`b0527aaccc1a08e2e9a7899a5f9302628de9c29a`, so that the application links one
+runtime identity and no Cargo patch. `scripts/check-dependencies` checks the
+protocol, UI and runtime identities.
 
-The old SWS protocol dependency used capability version 11 while the inspected
-server reports 13. Although the wire changes are additive, ScarletUI requires
-exact version equality to enable its application SGFX renderer. The mismatch
-silently selected CPU painting, which ignores Canvas extensions; region text
-and playhead still appeared over the Canvas placeholder, but waveform, grid and
-region color did not. The provided screenshot's region pixels were `(6, 8, 14)`,
-exactly the placeholder color. Server-side GPU composition does not establish
-that the application selected its GPU paint backend.
-
-Updating the protocol supplies version 13 and preserves the upstream exact-match
-check and SGFX Canvas path. `sws-client`, `sas-client` and SGFX retain the shared
-Scarlet runtime pin `b3d2a55740a3d2ca49daad0ec7baba233f706f7a`: their connection
-and audio implementations are unchanged in the inspected revision. Updating
-only the client runtime would duplicate `scarlet-os` identities and its global
-event-return trampoline. The protocol has no runtime dependency with normal
-`std`, so it can be updated independently. Its optional legacy facade retains
-the shared runtime pin. `scripts/check-dependencies` checks the protocol, UI and
-runtime identities. Remove this protocol patch when upstream ScarletUI and SGFX
-update their dependencies together.
+ScarletUI enables its application SGFX renderer only when the protocol version
+of the server equals its own. Otherwise it falls back to CPU painting, which
+ignores Canvas extensions: region text and the playhead still appear, but the
+waveform, the grid and the region color do not. Check the versions first when
+that is seen.
 
 Enter the inspected Scarlet checkout's pinned development shell, then run:
 

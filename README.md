@@ -12,7 +12,7 @@ cd resonara
 ./scripts/dev cargo run --locked --release -p resonara
 ```
 
-ScarletUIはGit revision `9c9067594f59e08b038b5dcc06b7f13c065cdba5` に固定しています。SGFXもScarletUIが指定する固定Git revisionを使い、推移的依存の正確な解決結果を`Cargo.lock`に記録しています。SWS protocol はScarletUIが要求するScarlet runtimeの固定Git revisionを使います。隣接 checkout の変更は不要です。
+ScarletUIはGit revision `ff535a98d6572d8df406933e0027d3034d46d3ad` に固定しています。SGFXもScarletUIが指定する固定Git revisionを使い、推移的依存の正確な解決結果を`Cargo.lock`に記録しています。SWS protocol はScarletUIが要求するScarlet runtimeの固定Git revisionを使います。隣接 checkout の変更は不要です。
 
 ```sh
 # 空の新規プロジェクト（Master 0 dB）
@@ -47,21 +47,21 @@ macOSでは `result/Applications/Resonara.app`、Linuxでは `result/bin/resonar
 
 ## 操作
 
-- 引数なしでは空のプロジェクト（Master 0 dB）で起動。上部のImport audioからファイルを選び、トラックを追加。macOSではOS標準dialogを使用し、未対応環境ではアプリ内ブラウザーへフォールバック。
-- 上部にトランスポート、左全高にインスペクター、右上にトラック一覧とアレンジメント、右下にMixer / Editorの共通ペイン。インスペクターは重複しない名前入力、insert/send、選択チャンネルの固定フェーダーを表示し、ミキサーが左側へ入り込まない構造です。ウィンドウのリサイズに追従し、インスペクター・下部ペインは開閉可能。XでMixer、EまたはリージョンのダブルクリックでEditorを開き、仕切りで高さを調整できます。
+- 引数なしでは空のプロジェクト（Master 0 dB）で起動。ヘッダーのImport（Ctrl/Cmd＋I）からファイルを選ぶか、オーディオファイルをウィンドウへドロップしてトラックを追加。macOSではOS標準dialogを使用し、未対応環境ではアプリ内ブラウザーへフォールバック。
+- 配色はシステムのライト／ダーク設定に追従。上部のヘッダーにトランスポート、左全高にインスペクター、右上にトラック一覧とアレンジメント、右下にMixer / Editorの共通ペイン。インスペクターは重複しない名前入力、insert/send、選択チャンネルの固定フェーダーを表示し、ミキサーが左側へ入り込まない構造です。ウィンドウのリサイズに追従し、インスペクター・下部ペインは開閉可能。XでMixer、EまたはリージョンのダブルクリックでEditorを開き、仕切りで高さを調整できます。プロジェクトを開く・別名保存・書出しはヘッダー右の「⋯」メニュー、macOSではメニューバーからも選べます。
 - Spaceで再生・停止、Homeで先頭へ。ルーラーのクリック・ドラッグで再生位置を変更。停止時の位置を保持。ルーラードラッグはEscapeで取り消し、再生中なら離した位置から再開。音符ボタンまたはCでメトロノームを切り替え、小節頭を強調。BPM・拍子と再生位置に同期し、空のプロジェクトでも使用可能。クリック音は書き出しに含めない。
-- カウンターとルーラーは小節・拍・tickが初期表示（四分音符あたり960 tick）。角丸の同じパネルにBPMと拍子の入力をまとめ、BPM欄に20〜400、METER欄に3/4・6/8などを入力しEnterで確定。分子1〜32、分母1・2・4・8・16・32に対応。BPM・拍子はプロジェクトに保存しUndo/Redo可能。表示ボタンで小節・拍／時間／サンプル位置を切り替える。小節表示のルーラーはズームに応じて1/4・1/8・1/16音符の目盛りを追加し、小節・四分・八分・十六分で線の長さを変える。値のない旧プロジェクトは120 BPM・4/4として読み込む。音声の位置・長さはサンプル単位のまま保持する。BPM・拍子は表示とメトロノームへ反映し、音声素材のタイムストレッチは行わない。
+- カウンターとルーラーは小節・拍・tickが初期表示（四分音符あたり960 tick）。ヘッダー中央の表示部に再生位置・TEMPO・SIGNATUREをまとめ、TEMPO欄に20〜400、SIGNATURE欄に3/4・6/8などを入力しEnterで確定。分子1〜32、分母1・2・4・8・16・32に対応。BPM・拍子はプロジェクトに保存しUndo/Redo可能。再生位置の横の「⌄」メニューで小節・拍／時間／サンプル位置を切り替える。小節表示のルーラーはズームに応じて1/4・1/8・1/16音符の目盛りを追加し、小節・四分・八分・十六分で線の長さを変える。値のない旧プロジェクトは120 BPM・4/4として読み込む。音声の位置・長さはサンプル単位のまま保持する。BPM・拍子は表示とメトロノームへ反映し、音声素材のタイムストレッチは行わない。
 - トラックヘッダーやリージョンをクリックして選択。リージョン中央をドラッグして移動、端をドラッグして非破壊トリム。Escapeでドラッグを取り消す。Sで再生位置を分割し、Splitツールでは波形をクリックして分割。
 - Editorは選択リージョンの拡大波形、範囲のカット／コピー／ペースト・削除・無音化・Trim／Split、ゲイン、ドラッグでのフェード、反転、Normalizeに対応。独立したズーム／スクロールとサンプル表示、ルーラーからの再生ヘッド移動も使えます。変更はUndo／Redo・保存・書出しへ反映します。音符単位のピッチ補正は今後の機能です。使い方と制約は[リージョンエディタ](docs/region-editor.md)を参照してください。
 - ステレオ素材のリージョンはL/Rの独立した2段波形、モノ素材は1段波形で表示。元音声のチャンネル数を分割・トリム・保存後も保持。以前のJSONにチャンネル数の記録がない場合は、音声を失わないようステレオとして読み込む。
-- Snapは表示モードに対応。小節表示ではズームに応じた音符／小節グリッドを使い、奇数拍子でも小節頭を基準にする。時間表示は100ms、サンプル表示は1サンプル。ルーラー・分割・移動・トリムに適用。＋/−でズーム、Fで全体表示。トラック一覧・ミキサーはスクロール可能。Fixed/Followで表示範囲の固定と再生位置への追従を切り替える。Followは右端付近で次の表示範囲へ送り、範囲内では波形を再生成しない。
+- Snapは表示モードに対応。小節表示ではズームに応じた音符／小節グリッドを使い、奇数拍子でも小節頭を基準にする。時間表示は100ms、サンプル表示は1サンプル。ルーラー・分割・移動・トリムに適用。＋/−でズーム、Fで全体表示。トラック一覧・ミキサーはスクロール可能。Followをオンにすると表示範囲が再生位置へ追従する。追従時は右端付近で次の表示範囲へ送り、範囲内では波形を再生成しない。
 - インスペクターの名前入力と選択チャンネルの縦型フェーダー、Pan、Mute、Soloを編集。ミキサーには縦型フェーダー、Panノブ、ピーク表示があり、Masterを含む変更は再生中にも反映。フェーダーのGain dBとメーターのPeak dBFSには、[Spectrumを参照した別々の非線形目盛](docs/mixer-scale-reference.md)を使う。
 - トラックとMasterのメーターは実際の左右信号を別々に表示。Masterはトラックのピーク値を足すのではなく、合成した音声のMaster gain適用後・クリップ前を測定。数値へホバーするとL/Rの詳細を確認でき、ピーク保持・クリップ表示は時間経過と再生開始でリセット。
-- トラックヘッダーの右クリック（MacはControlクリックも可）でAdd/Duplicate/Delete。トラック欄の余白ではAdd、左上の＋でも空トラックを追加。インスペクターは選択内容のプロパティを表示。Gain目盛りのクリックで正確な値へ設定可能。リージョン削除、Undo/Redoに対応。Undoは直近100編集で、ミキサー変更も対象。スライダードラッグはひとつの編集として扱う。
+- トラックヘッダーのドラッグで並べ替え。右クリック（MacはControlクリックも可）でAdd/Duplicate/Delete。トラック欄の余白ではAdd、左上の＋でも空トラックを追加。インスペクターは選択内容のプロパティを表示。Gain目盛りのクリックで正確な値へ設定可能。リージョン削除、Undo/Redoに対応。Undoは直近100編集で、ミキサー変更も対象。スライダードラッグはひとつの編集として扱う。
 - Open/終了時には未保存変更を確認。インポート・読込・保存・書出しはワーカースレッドで処理し、処理中の競合する編集を防止。Import・Save・Export中も再生は継続します。Openで別プロジェクトへ置き換えるときは停止します。
 - Save projectは音声データを含むJSON形式。元音声ファイルを移動してもOpenできる。JSONの読み書きは256KiBのバッファを使用し、保存はflush・同期後に一時ファイルを置換する。Export WAVは48kHz（読込プロジェクトのレート）、ステレオ32bit floatで全体を書き出す。Mute/Solo/Masterを反映し、±1にクリップ。
 
-Ctrl/Cmd＋IでImport、OでOpen、SでSave、EでExport、DでDuplicate、ZでUndo、Shift＋ZでRedo。テキスト入力中は編集ショートカットが誤発火しないように分離しています。その他の操作は右上のHelpから確認できます。
+Ctrl/Cmd＋IでImport、OでOpen、SでSave、EでExport、DでDuplicate、ZでUndo、Shift＋ZでRedo。テキスト入力中は編集ショートカットが誤発火しないように分離しています。その他の操作はヘッダー右の「⋯」→Keyboard and editingから確認できます。
 
 mono/stereoのWAV（PCM 8/16/24/32bit・32bit float）、MP3、FLAC、AIFF、OGG/Vorbis、M4A/MP4（AAC-LC・ALAC）、AAC、CAFを読み込み、プロジェクトのレートへ線形補間します。WAVは従来のパディング許容読込を維持し、その他はSymphonia 0.6.1でデコードします。分割・トリムは原音声を共有する非破壊編集。保存では共有音声も各クリップへJSONで埋め込むため、大きなセッションには容量・読込メモリ面の制約があります。録音、MIDI、音符を検出するピッチ補正、独立したタイムストレッチ編集は未実装です。CLAPエフェクトを読み込めますが、音源／MIDIプラグインは未対応です。
 
@@ -77,7 +77,7 @@ mono/stereoのWAV（PCM 8/16/24/32bit・32bit float）、MP3、FLAC、AIFF、OGG
 
 トラック／Auxごとにインスペクターから出力先、直列insert、sendを編集できます。Logicの流れに合わせ、Busを接続経路、Auxを受け側チャンネルとして表示します。OUTPUT／SENDSで「New Bus → Aux」を選ぶと経路と受け側を同時に作成・接続し、既存の宛先は「Bus N → チャンネル名」で表示します。ミキサーの「+ Aux」から手動作成も可能です。AuxのINPUTには受信Bus番号を表示します。同じAuxをmain output接続でsubgroup、send接続でeffect returnとして使え、両方を同時に受け取れます。既存の縦型フェーダー、Pan、左右メーターは共通です。
 
-- OUTPUTでStereo Outまたは別のBusを選択。INSERTSの空スロットから内蔵DSP、Resonara Gain、Resonara Freeverb、またはインストール済みCLAPを選択。専用のコンパクトなスロットには名前・電源・メニューを表示し、名前クリックでエディター、電源でbypass、右クリック／メニューから順序変更と削除を行います。Enterで編集、Spaceでbypass、Shift+F10でメニューを開けます（スロットへフォーカス後）。エディターはセッション上のポップアップです。Delayは100% wetのdevice-rate sample delayです。
+- OUTPUTでStereo Outまたは別のBusを選択。INSERTSの空スロットから内蔵DSP、Resonara Gain、Resonara Freeverb、またはインストール済みCLAPを選択。スロットには名前・電源・メニューを表示し、名前クリックでエディター、電源でbypass、右クリック／メニューから順序変更と削除を行います。ドラッグでも並べ替えられます。エディターはセッション上のシートです。Delayは100% wetのdevice-rate sample delayです。
 - SENDSは空スロットをクリックして宛先を選択。各sendを1行にまとめ、宛先・dB値・小さなgainノブ・メニューだけを表示します。Pre/Post Pan、bypass、削除、正確なレベル入力はメニューで設定。send量はdB値を併記し、再生中にatomic更新、ドラッグ1回をUndo1回として扱います。メニューのShow receiverでreturnのインスペクターへ移動します。Preはinsert後・fader前、Post Panはfader/pan後。Auxにもinsert/send/outputを設定できます。
 - Aux削除はインスペクターの名前横「⋯」メニューから行います。Bus削除では依存するmain outputをStereo Outへ戻し、そのBus宛のsendを削除。Undo/Redoで全ルーティングと選択を復元します。フィードバック循環はDelay、disabled sendを含め拒否し、失敗した変更は履歴や再生状態を変えません。
 - ルーティング・insert・send宛先／pre-post切替は制御スレッドでgraphを準備し、再生位置を維持して交換します。リージョンだけの編集は音源snapshotを交換し、CLAP画面とDSPを維持します。通常のgain/pan/muteとsend gainは再生中にatomic更新し、再コンパイルしません。保存・再読込・WAV書出しは同じsession routingを使用し、旧JSONは従来のtrack→masterとして読み込みます。
@@ -90,7 +90,7 @@ Open／Save As／Audio Import／ExportはScarletUIの共通`file_dialog::FileDia
 
 Linuxのnative backendは今回未実装で`Unsupported`を返し、既存のアプリ内ブラウザーを使用します。ScarletUIのSWS backendは既存Files/sbusのsingle open/save request/replyを再利用しますが、providerに複数選択・任意extension filter・caller window・remote cancelがありません。Resonaraが要求する拡張子filterには`Unsupported`を返してbrowserへフォールバックします。Scarlet上のResonara本体の音声・クロスビルド対応を意味しません。
 
-ScarletUIの固定Git revは`9c9067594f59e08b038b5dcc06b7f13c065cdba5`です。Canvas resize 修正はこの公開済み revision に含まれています。SWS protocol、SWS client、SAS client とアプリの runtime はScarletUIが要求する Scarlet `74b92fe8c43ba71467dd70083411c4574de01079` を共有し、型とリンクの二重化を避けています。旧 version 13 の vendor override は clipboard API を持たないため使用しません。全 UI crate は同じ Git source です。`scripts/check-dependencies` が lockfile の protocol、UI、runtime pins を確認します。
+ScarletUIの固定Git revは`ff535a98d6572d8df406933e0027d3034d46d3ad`です。SWS protocol、SWS client、SAS client とアプリの runtime はScarletUIが要求する Scarlet `b0527aaccc1a08e2e9a7899a5f9302628de9c29a` を共有し、型とリンクの二重化を避けています。全 UI crate は同じ Git source です。`scripts/check-dependencies` が lockfile の protocol、UI、runtime pins を確認します。
 
 ## 検証
 

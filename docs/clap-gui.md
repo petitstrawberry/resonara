@@ -61,6 +61,6 @@ implemented adapters. Standard Cocoa plugins remain independent of ScarletUI.
 
 `clap_editor_smoke` opens two independent CLAP instances through the generic host
 API. DSP/CLAP tests cover negotiation, queue backpressure, instance isolation and
-allocation-free processing; editor tests cover presets, decimal formatting and
-knob input. macOS embedded rendering and immediate parameter edits are manually
+allocation-free processing; editor tests cover presets, decimal formatting,
+knob and field input and the color schemes. macOS embedded rendering and immediate parameter edits are manually
 verified. Native cross-build/audit does not imply Scarlet GUI runtime verification.
