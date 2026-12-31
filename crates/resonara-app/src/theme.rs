@@ -63,16 +63,14 @@ pub fn level_fill(palette: &ColorPalette, enabled: bool) -> Color {
         .with_opacity(if enabled { 0.5 } else { 0.2 })
 }
 
-/// The level of a meter: safe, loud and clipping.
-pub fn meter_color(peak: f32) -> SystemColor {
-    if peak >= 1. {
-        SystemColor::Error
-    } else if peak > 0.7 {
-        SystemColor::Warning
-    } else {
-        SystemColor::Success
-    }
-}
+/// The colours along a meter, from the top down, at their levels in decibels.
+/// They belong to the place, not to the level that is reached; an overload is
+/// told by the mark above the meter alone.
+pub const METER_SCALE: [(f32, SystemColor); 3] = [
+    (0., SystemColor::Orange),
+    (-6., SystemColor::Yellow),
+    (-18., SystemColor::Green),
+];
 
 /// Text for a label beside a control.
 pub fn label(text: impl Into<String>) -> Text {
@@ -181,9 +179,13 @@ mod tests {
     }
 
     #[test]
-    fn meter_levels_change_color_at_loud_and_clipping() {
-        assert_eq!(meter_color(0.5), SystemColor::Success);
-        assert_eq!(meter_color(0.8), SystemColor::Warning);
-        assert_eq!(meter_color(1.), SystemColor::Error);
+    fn meter_colors_run_down_from_full_scale_and_never_claim_an_overload() {
+        assert_eq!(METER_SCALE[0].0, 0.);
+        assert!(METER_SCALE.windows(2).all(|pair| pair[0].0 > pair[1].0));
+        assert!(
+            METER_SCALE
+                .iter()
+                .all(|(_, color)| *color != SystemColor::Error)
+        );
     }
 }
