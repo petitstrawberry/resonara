@@ -35,6 +35,7 @@ pub(super) enum Command {
     Start,
     Metronome,
     Follow,
+    Automation,
     Inspector,
     Mixer,
     Editor,
@@ -146,6 +147,7 @@ pub(super) fn menu_bar() -> MenuBarModel {
                 item(Mixer, "Mixer", Some("Cmd+Option+X")),
                 item(MixerWindow, "Mixer in a Window", Some("Cmd+2")),
                 item(Editor, "Region Editor", Some("Cmd+Option+E")),
+                item(Automation, "Automation", None),
                 MenuEntry::Separator,
                 item(ZoomIn, "Zoom In", Some("Cmd+=")),
                 item(ZoomOut, "Zoom Out", Some("Cmd+-")),
@@ -220,6 +222,7 @@ impl Daw {
             Command::Start => self.seek(0.),
             Command::Metronome => self.toggle_metronome(),
             Command::Follow => self.toggle_follow(),
+            Command::Automation => self.toggle_automation(),
             Command::Inspector => self.inspector.set(!self.inspector.get()),
             Command::Mixer => self.toggle_panel(lower_panel::PanelTab::Mixer),
             Command::Editor => self.toggle_panel(lower_panel::PanelTab::Editor),
@@ -364,6 +367,6 @@ mod tests {
                 check(entry, &mut seen);
             }
         }
-        assert_eq!(seen.len(), 37);
+        assert_eq!(seen.len(), 38);
     }
 }

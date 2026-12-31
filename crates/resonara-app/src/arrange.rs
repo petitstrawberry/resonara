@@ -86,6 +86,7 @@ impl Daw {
     fn arrange_tools(&self) -> AnyView {
         let snap = self.clone();
         let follow = self.clone();
+        let automation = self.clone();
         let start = self.view_start.get();
         let span = self.view_span.get();
         AnyView::new(
@@ -97,6 +98,13 @@ impl Daw {
                     snap.snap.set(!snap.snap.get())
                 })
                 .help("Snap to the grid of the display: notes and bars, 100 ms or one sample"),
+                lit::lit_text(
+                    "Automation",
+                    self.automation_shown.get(),
+                    SystemColor::Green,
+                    move || automation.toggle_automation(),
+                )
+                .help("Draw volume and pan along the tracks · A"),
                 Spacer::new(),
                 self.tool(Icon::ChevronLeft, "Scroll left", |s| {
                     s.scroll_timeline(-s.view_span.get() * 0.5)
@@ -308,47 +316,64 @@ impl Daw {
         } else {
             Color::CLEAR.into()
         };
+        let level = AnyView::new(
+            row! {
+                Slider::new(c.gain_normalized.clone())
+                    .min(0.)
+                    .max(1.)
+                    .dragging_state(c.dragging_gain.clone())
+                    .on_change(move |v| gain.mix_normalized(index, v))
+                    .tint(SystemColor::TextSecondary)
+                    .frame_width(72.)
+                    .accessibility_label(format!("Level of {}", t.name))
+                    .accessibility_value(c.gain_text.get()),
+                Text::from_state(c.gain_text.clone())
+                    .font_size(10.)
+                    .monospaced_digits()
+                    .tone(TextTone::Secondary)
+                    .alignment(Alignment::Trailing)
+                    .frame(48., 22.)
+            }
+            .spacing(5.),
+        );
+        let mut rows: Vec<Box<dyn View>> = vec![
+            Box::new(
+                row! {
+                    theme::digits(format!("{:02}", index + 1), 11.).tone(TextTone::Secondary),
+                    Text::new(theme::elide(&t.name, 20)).font_size(12.).bold(),
+                    Spacer::new(),
+                    theme::caption(Self::source_kind(t)).font_size(10.)
+                }
+                .spacing(6.),
+            ),
+            Box::new(
+                row! {
+                    lit::lit_text("M", t.mute, SystemColor::Orange, move || {
+                        mute.mix(index, None, None, Some(false))
+                    })
+                    .frame(26., 22.)
+                    .help("Mute · M")
+                    .accessibility_label(format!("Mute {}", t.name)),
+                    lit::lit_text("S", t.solo, SystemColor::Yellow, move || {
+                        solo.mix(index, None, None, Some(true))
+                    })
+                    .frame(26., 22.)
+                    .help("Solo")
+                    .accessibility_label(format!("Solo {}", t.name)),
+                    level
+                }
+                .spacing(5.),
+            ),
+        ];
+        if self.automation_shown.get() {
+            rows.push(Box::new(self.automation_controls(index)));
+        }
         AnyView::new(
             row! {
                 Rectangle::new().fill(theme::track_color(index)).frame(3., self.row.get() - 12.),
-                vstack! {
-                    row! {
-                        theme::digits(format!("{:02}", index + 1), 11.).tone(TextTone::Secondary),
-                        Text::new(theme::elide(&t.name, 20)).font_size(12.).bold(),
-                        Spacer::new(),
-                        theme::caption(Self::source_kind(t)).font_size(10.)
-                    }
-                    .spacing(6.),
-                    row! {
-                        lit::lit_text("M", t.mute, SystemColor::Orange, move || {
-                            mute.mix(index, None, None, Some(false))
-                        })
-                        .frame(26., 22.)
-                        .help("Mute · M")
-                        .accessibility_label(format!("Mute {}", t.name)),
-                        lit::lit_text("S", t.solo, SystemColor::Yellow, move || {
-                            solo.mix(index, None, None, Some(true))
-                        })
-                        .frame(26., 22.)
-                        .help("Solo")
-                        .accessibility_label(format!("Solo {}", t.name)),
-                        Slider::new(c.gain_normalized.clone())
-                            .min(0.)
-                            .max(1.)
-                            .dragging_state(c.dragging_gain.clone())
-                            .on_change(move |v| gain.mix_normalized(index, v))
-                            .tint(SystemColor::TextSecondary)
-                            .frame_width(72.)
-                            .accessibility_label(format!("Level of {}", t.name))
-                            .accessibility_value(theme::db(t.gain)),
-                        theme::digits(theme::db(t.gain), 10.)
-                            .tone(TextTone::Secondary)
-                            .alignment(Alignment::Trailing)
-                            .frame(48., 22.)
-                    }
-                    .spacing(5.)
-                }
-                .spacing(8.)
+                VStack::new(rows)
+                .spacing(if self.automation_shown.get() { 6. } else { 8. })
+                    .alignment(Alignment::Leading)
                 .padding_insets(EdgeInsets::new(9., 0., 10., 0.))
             }
             .spacing(0.)
@@ -416,12 +441,21 @@ impl Daw {
         layers.push(Box::new(
             cut_line(self.cut.clone(), index, start, span).frame(width, self.row.get()),
         ));
+        let automating = self.automation_shown.get();
+        if automating {
+            layers.extend(self.automation_layers(index, width));
+        }
         let hover = self.clone();
         let zoom = self.clone();
         let menu = self.clone();
         layers.push(Box::new(PointerWatch::hover(
             Size::new(width, self.row.get()),
-            move |at, modifiers| hover.hover_lane(at.map(|at| (index, at.x)), modifiers),
+            move |at, modifiers| {
+                hover.hover_lane(
+                    at.map(|at| (index, at.x)).filter(|_| !automating),
+                    modifiers,
+                )
+            },
             move |at, up, modifiers| zoom.wheel_zoom(at.x, up, modifiers),
             move |at| menu.menu_press(index, at.x),
         )));
@@ -436,24 +470,37 @@ impl Daw {
                     move |drag| match drag.phase {
                         GesturePhase::Started => {
                             let clicks = drag.click_count as u32;
+                            if automating {
+                                s.point_press(index, drag.start, clicks, drag.modifiers);
+                                return;
+                            }
                             s.lane_press(index, drag.start, clicks, drag.modifiers);
                             if drag.location != drag.start {
                                 s.lane_move(drag.location, drag.modifiers);
                             }
                         }
                         GesturePhase::Moved => {
-                            s.lane_move(drag.location, drag.modifiers);
+                            if !s.point_move(drag.location) {
+                                s.lane_move(drag.location, drag.modifiers);
+                            }
                         }
                         GesturePhase::Ended => {
-                            s.lane_release();
+                            if !s.point_release() {
+                                s.lane_release();
+                            }
                         }
                         _ => {
+                            s.cancel_point_drag();
                             s.cancel_marquee();
                             s.cancel_drag();
                         }
                     },
                 )
-                .context_menu(self.region_menu())
+                .context_menu(if automating {
+                    self.automation_menu(index)
+                } else {
+                    self.region_menu()
+                })
                 .accessibility_label(format!("Regions of {}", t.name)),
         )
     }

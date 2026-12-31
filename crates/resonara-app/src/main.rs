@@ -46,6 +46,7 @@ use tests::TestAudio as Audio;
 use ui::*;
 macro_rules! row { ($($v:expr),* $(,)?) => { HStack::new(Children(vec![$(Box::new($v) as Box<dyn View>),*])) }; }
 mod arrange;
+mod automation;
 mod commands;
 mod dialogs;
 mod insert_editor;
@@ -134,6 +135,10 @@ struct Channel {
     peak: State<meter::StereoMeter>,
     focused: State<bool>,
     pan_focused: State<bool>,
+    gain_text: State<String>,
+    pan_text: State<String>,
+    /// Which automation the arrangement shows.
+    automation: State<resonara_core::AutomationTarget>,
     dragging_gain: State<bool>,
     dragging_pan: State<bool>,
     canvas: SgfxCanvasHandle,
@@ -214,6 +219,12 @@ struct Daw {
     master_peak: State<meter::StereoMeter>,
     master_meter: State<String>,
     dialog: State<Dialog>,
+    automation_shown: State<bool>,
+    /// The track whose automated value is being chosen.
+    automation_choice: State<Option<usize>>,
+    point_drag: Rc<RefCell<Option<automation::PointDrag>>>,
+    /// The last press made a point, which a double click then keeps.
+    point_made: Rc<Cell<bool>>,
     export_depth: State<SampleDepth>,
     export_dither: State<bool>,
     path: State<String>,
@@ -353,6 +364,10 @@ impl Daw {
             master_peak: state(25, meter::StereoMeter::default()),
             master_meter: state(28, meter::StereoMeter::default().summary()),
             dialog: state(11, Dialog::None),
+            automation_shown: state(60, false),
+            automation_choice: state(61, None),
+            point_drag: Rc::default(),
+            point_made: Rc::default(),
             export_depth: state(58, ExportFormat::default().depth),
             export_dither: state(59, ExportFormat::default().dither),
             path: state(12, String::new()),
@@ -540,16 +555,14 @@ impl Daw {
         let len = m.project.tracks.len();
         while m.channels.len() < len {
             let i = m.channels.len();
-            let id = 1000 + i as u64 * 10;
+            let id = 1000 + i as u64 * 20;
             m.channels.push(Channel::new(id));
         }
         m.channels.truncate(len);
         for i in 0..len {
-            m.channels[i].gain.set(m.project.tracks[i].gain);
-            m.channels[i]
-                .gain_normalized
-                .set(scale::gain_to_fraction(m.project.tracks[i].gain));
-            m.channels[i].pan.set(m.project.tracks[i].pan);
+            let frame = self.playhead.get() * f64::from(m.project.sample_rate);
+            let (gain, pan) = automation::track_level(&m.project.tracks[i], frame);
+            m.channels[i].show_level(gain, pan);
         }
         Self::refresh_bus_channels(&mut m);
         self.refresh_cycle(&m);
@@ -615,6 +628,7 @@ impl Daw {
         if self.clock.get() != clock {
             self.clock.set(clock);
         }
+        self.follow_automation(&m, position);
         drop(m);
         self.follow_position(position);
         if self.profiler.borrow().active() {
@@ -832,6 +846,9 @@ impl Daw {
         self.mix(index, Some(scale::gain_from_fraction(position)), None, None);
     }
     fn mix(&self, index: usize, gain: Option<f32>, pan: Option<f32>, toggle: Option<bool>) {
+        use resonara_core::AutomationTarget::{Pan, Volume};
+        let gain = gain.filter(|_| !self.automated(index, Volume));
+        let pan = pan.filter(|_| !self.automated(index, Pan));
         let mut m = self.model.borrow_mut();
         if (m.io.is_some() || m.picker.is_some()) || index >= m.project.tracks.len() {
             return;
@@ -1304,7 +1321,12 @@ impl Daw {
     }
     /// Make all tracks taller or lower.
     fn scale_rows(&self, factor: f32) {
-        let row = (self.row.get() * factor).clamp(theme::ROW_MIN, theme::ROW_MAX);
+        let lowest = if self.automation_shown.get() {
+            theme::ROW_MIN + automation::CONTROLS
+        } else {
+            theme::ROW_MIN
+        };
+        let row = (self.row.get() * factor).clamp(lowest, theme::ROW_MAX);
         if row != self.row.get() {
             self.row.set(row);
             self.refresh(true);
@@ -2092,7 +2114,8 @@ impl Daw {
             KeyCode::Escape => {
                 self.routing_menu.set(None);
                 let dragging = self.model.borrow().drag.is_some();
-                let drawing = self.cancel_marquee() || self.cancel_cycle_drag();
+                let drawing =
+                    self.cancel_marquee() || self.cancel_cycle_drag() || self.cancel_point_drag();
                 if !self.cancel_ruler_drag() {
                     self.cancel_drag();
                 }
@@ -2100,6 +2123,8 @@ impl Daw {
                     self.use_tool(selection::Tool::Pointer);
                 }
             }
+            // Regions are not edited while automation is.
+            KeyCode::Delete | KeyCode::Backspace if self.automation_shown.get() => {}
             KeyCode::Delete | KeyCode::Backspace => self.delete_selection(),
             KeyCode::Up => self.select(-1),
             KeyCode::Down => self.select(1),
@@ -2112,6 +2137,7 @@ impl Daw {
             KeyCode::Char('t' | 'T') => self.tool_menu.set(Some(false)),
             KeyCode::Char('z' | 'Z') => self.zoom_selection(),
             KeyCode::Char('c' | 'C') => self.toggle_cycle(),
+            KeyCode::Char('a' | 'A') => self.toggle_automation(),
             KeyCode::Char('k' | 'K') => self.toggle_metronome(),
             KeyCode::Char('m' | 'M') => {
                 let selected_bus = self.model.borrow().selected_bus;

@@ -247,6 +247,10 @@ impl Daw {
             ("Return", "Return to the start"),
             (", · .", "One bar back · on"),
             ("C · ⌘U", "Cycle · set it to the regions"),
+            (
+                "A",
+                "Automation: click adds a point, a double click deletes it",
+            ),
             ("K", "Metronome"),
             ("T", "Tools: T pointer · I scissors · E eraser"),
             ("⌘ Click", "Use the other tool while ⌘ is held"),
@@ -653,6 +657,7 @@ impl Daw {
             plain(KeyCode::Down),
             plain(KeyCode::Left),
             plain(KeyCode::Right),
+            plain(KeyCode::Char('a')),
             plain(KeyCode::Char('s')),
             plain(KeyCode::Char('c')),
             plain(KeyCode::Char('m')),

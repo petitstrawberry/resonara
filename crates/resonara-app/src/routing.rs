@@ -69,6 +69,9 @@ impl Channel {
             peak: state(id + 6, meter::StereoMeter::default()),
             focused: state(id + 7, false),
             pan_focused: state(id + 8, false),
+            gain_text: state(id + 10, theme::db(1.)),
+            pan_text: state(id + 11, theme::pan(0.)),
+            automation: state(id + 12, resonara_core::AutomationTarget::Volume),
             dragging_gain: state(id + 3, false),
             dragging_pan: state(id + 4, false),
             canvas: SgfxCanvasHandle::new(),
@@ -84,16 +87,12 @@ impl Channel {
 impl Daw {
     pub(super) fn refresh_bus_channels(m: &mut Model) {
         while m.bus_channels.len() < m.project.buses.len() {
-            let id = 1_000_000 + m.bus_channels.len() as u64 * 10;
+            let id = 1_000_000 + m.bus_channels.len() as u64 * 20;
             m.bus_channels.push(Channel::new(id));
         }
         m.bus_channels.truncate(m.project.buses.len());
         for (channel, bus) in m.bus_channels.iter().zip(&m.project.buses) {
-            channel.gain.set(bus.gain);
-            channel
-                .gain_normalized
-                .set(scale::gain_to_fraction(bus.gain));
-            channel.pan.set(bus.pan);
+            channel.show_level(bus.gain, bus.pan);
         }
     }
     pub(super) fn choose_bus(&self, id: BusId) {

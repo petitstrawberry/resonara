@@ -1091,6 +1091,89 @@ fn an_export_asks_for_its_samples_first_and_tells_what_it_clipped() {
 }
 
 #[test]
+fn automation_is_drawn_on_the_track_and_moves_its_controls() {
+    use resonara_core::AutomationTarget;
+    let s = Daw::new(project());
+    let mut ui = Screen::new(&s, WIDE);
+    // Before, the row belongs to the regions.
+    let row = s.row.get();
+    let lane = ui.one("Regions of Track 0").bounds;
+    ui.click_at(Point::new(lane.origin.x + 100., lane.origin.y + 40.));
+    assert!(s.model.borrow().project.tracks[0].automation.is_empty());
+    assert!(ui.all("Automation of Track 0").is_empty());
+    s.choose(0, Some(0));
+    ui.key(KeyCode::Char('a'));
+    assert!(s.automation_shown.get());
+    assert_eq!(s.row.get(), row + automation::CONTROLS);
+    ui.key(KeyCode::Delete);
+    let b = ui.one("Regions of Track 0").bounds;
+    let at = |x: f32, y: f32| Point::new(b.origin.x + x, b.origin.y + y);
+    let points = |s: &Daw| {
+        let m = s.model.borrow();
+        let lanes = &m.project.tracks[0].automation;
+        lanes.first().map_or(vec![], |lane| lane.points.clone())
+    };
+    // The first point is at the pointer, the second is pulled down.
+    ui.click_at(at(100., 28.));
+    assert_eq!(points(&s).len(), 1);
+    assert!(points(&s)[0].value > 1.9);
+    ui.press(at(300., 28.));
+    ui.drag_to(at(300., 96.));
+    ui.drag_to(at(20., 96.));
+    ui.release(at(20., 96.));
+    let two = points(&s);
+    assert_eq!(two.len(), 2);
+    assert_eq!(two[1].at, two[0].at);
+    assert!(two[1].value < 0.1);
+    s.undo(false);
+    assert_eq!(points(&s).len(), 1);
+    s.undo(true);
+    assert_eq!(points(&s), two);
+    assert_eq!(
+        s.model.borrow().project.tracks[0].clips.len(),
+        project().tracks[0].clips.len()
+    );
+
+    // The controls show the value at the playhead and cannot leave it.
+    let gain = |s: &Daw| s.model.borrow().channels[0].gain.get();
+    s.seek(0.);
+    assert!(gain(&s) > 1.9);
+    s.seek(1000.);
+    assert_eq!(gain(&s), two[1].value);
+    let before = s.model.borrow().project.tracks[0].gain;
+    s.mix(0, Some(0.3), None, None);
+    s.finish_mix();
+    assert_eq!(s.model.borrow().project.tracks[0].gain, before);
+    assert_eq!(gain(&s), two[1].value);
+    ui.settle();
+    ui.click("Automation of Track 0");
+    assert!(!s.model.borrow().project.tracks[0].automation[0].enabled);
+    assert_eq!(gain(&s), before);
+
+    // An abandoned move leaves nothing behind.
+    ui.press(at(400., 20.));
+    ui.drag_to(at(420., 40.));
+    assert_eq!(points(&s).len(), 3);
+    assert!(s.cancel_point_drag());
+    assert_eq!(points(&s), two);
+    ui.release(at(420., 40.));
+    // Pan has a line of its own.
+    let pan = s.model.borrow().channels[0].automation.clone();
+    pan.set(AutomationTarget::Pan);
+    s.changed();
+    ui.settle();
+    ui.click_at(at(200., 28.));
+    let m = s.model.borrow();
+    let lanes = &m.project.tracks[0].automation;
+    assert_eq!((lanes.len(), lanes[1].target), (2, AutomationTarget::Pan));
+    assert_eq!(lanes[1].points[0].value, 1.);
+    drop(m);
+    ui.click("Automation");
+    assert!(!s.automation_shown.get());
+    assert_eq!(s.row.get(), row);
+}
+
+#[test]
 fn commands_of_the_menu_bar_reach_the_application() {
     use commands::Command;
     let s = Daw::new(project());

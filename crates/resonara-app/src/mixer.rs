@@ -167,8 +167,6 @@ impl Daw {
         target: RoutingTarget,
         name: &str,
         c: &Channel,
-        gain_value: f32,
-        pan_value: f32,
         muted: bool,
         soloed: Option<bool>,
     ) -> AnyView {
@@ -220,10 +218,16 @@ impl Daw {
                         self.gesture_flag(c.dragging_pan.clone()),
                     )
                     .frame(KNOB, KNOB),
-                    theme::digits(theme::pan(pan_value), 10.).tone(TextTone::Secondary)
+                    Text::from_state(c.pan_text.clone())
+                        .font_size(10.)
+                        .monospaced_digits()
+                        .tone(TextTone::Secondary)
                 }
                 .spacing(1.),
-                theme::digits(theme::db(gain_value), 11.).frame_height(14.),
+                Text::from_state(c.gain_text.clone())
+                    .font_size(11.)
+                    .monospaced_digits()
+                    .frame_height(14.),
                 PeakReadout {
                     text: c.meter.clone(),
                     peak: c.peak.clone(),
@@ -297,8 +301,6 @@ impl Daw {
                     target,
                     &t.name,
                     c,
-                    t.gain,
-                    t.pan,
                     t.mute,
                     Some(t.solo),
                 ),
@@ -331,8 +333,6 @@ impl Daw {
                     target,
                     &bus.name,
                     c,
-                    bus.gain,
-                    bus.pan,
                     bus.mute,
                     None,
                 ),
