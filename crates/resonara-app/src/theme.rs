@@ -5,12 +5,17 @@
 //! palette has no name for are defined here.
 use scarlet_ui::prelude::*;
 
-/// Height of one track row in the arrangement.
+/// Height of one track row in the arrangement, unless it is changed.
 pub const ROW: f32 = 76.;
+/// The lowest row still has room for the controls of the track.
+pub const ROW_MIN: f32 = 52.;
+pub const ROW_MAX: f32 = 320.;
 /// Width of the track header column beside the timeline.
 pub const HEADER: f32 = 216.;
 /// Height of the ruler above the timeline.
 pub const RULER: f32 = 30.;
+/// Height of the strip with the loop below the ruler.
+pub const LOOP: f32 = 14.;
 /// Width of one channel strip in the mixer.
 pub const STRIP: f32 = 96.;
 /// Height of the parts of a channel strip that are not its fader.

@@ -29,6 +29,18 @@ impl ViewTuple for Children {
 /// Called with the place of the pointer, `None` once it has left, and the
 /// modifier keys that are down.
 type Hover = Rc<dyn Fn(Option<Point>, KeyModifiers)>;
+/// Called with the place of the pointer, how far the wheel went up or down, and
+/// the modifier keys. Returns whether that was meant for this view.
+type Scale = Rc<dyn Fn(Point, f32, KeyModifiers) -> bool>;
+
+/// Parts of the window that a gesture can zoom.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Area {
+    Timeline,
+    Waveform,
+}
+/// Where the pointer is, within a part of the window.
+pub type Pointer = Rc<std::cell::Cell<Option<(Area, Point)>>>;
 
 /// Sees pointer events on their way to the views inside.
 #[derive(Clone)]
@@ -36,6 +48,8 @@ pub struct PointerWatch {
     inner: AnyView,
     wheel: Option<Rc<dyn Fn(f32)>>,
     hover: Option<Hover>,
+    scale: Option<Scale>,
+    place: Option<(Area, Pointer)>,
 }
 impl PointerWatch {
     /// Take sideways wheel motion before a vertical scroll view inside does.
@@ -44,11 +58,32 @@ impl PointerWatch {
             inner,
             wheel: Some(Rc::new(wheel)),
             hover: None,
+            scale: None,
+            place: None,
+        }
+    }
+    /// Keep the place of the pointer while it is over this view.
+    pub fn place(mut self, area: Area, pointer: Pointer) -> Self {
+        self.place = Some((area, pointer));
+        self
+    }
+    /// Only keep the place of the pointer.
+    pub fn over(inner: AnyView, area: Area, pointer: Pointer) -> Self {
+        Self {
+            inner,
+            wheel: None,
+            hover: None,
+            scale: None,
+            place: Some((area, pointer)),
         }
     }
     /// An invisible layer that follows the pointer, for the top of a stack: only
     /// what is directly under the pointer hears about modifier keys.
-    pub fn hover(size: Size, hover: impl Fn(Option<Point>, KeyModifiers) + 'static) -> Self {
+    pub fn hover(
+        size: Size,
+        hover: impl Fn(Option<Point>, KeyModifiers) + 'static,
+        scale: impl Fn(Point, f32, KeyModifiers) -> bool + 'static,
+    ) -> Self {
         Self {
             inner: AnyView::new(
                 Rectangle::new()
@@ -57,6 +92,8 @@ impl PointerWatch {
             ),
             wheel: None,
             hover: Some(Rc::new(hover)),
+            scale: Some(Rc::new(scale)),
+            place: None,
         }
     }
 }
@@ -66,6 +103,8 @@ impl View for PointerWatch {
             inner: self.inner.create_element(),
             wheel: self.wheel.clone(),
             hover: self.hover.clone(),
+            scale: self.scale.clone(),
+            place: self.place.clone(),
             modifiers: KeyModifiers::default(),
         })
     }
@@ -80,6 +119,8 @@ struct PointerWatchElement {
     inner: Box<dyn Element>,
     wheel: Option<Rc<dyn Fn(f32)>>,
     hover: Option<Hover>,
+    scale: Option<Scale>,
+    place: Option<(Area, Pointer)>,
     modifiers: KeyModifiers,
 }
 impl PointerWatchElement {
@@ -87,6 +128,24 @@ impl PointerWatchElement {
     fn watch(&mut self, event: &Event) -> bool {
         if let Event::ModifiersChanged(modifiers) = event {
             self.modifiers = *modifiers;
+        }
+        if let Some((area, pointer)) = &self.place {
+            match event {
+                Event::Mouse(MouseEvent::Moved { x, y } | MouseEvent::Entered { x, y }) => {
+                    pointer.set(Some((*area, Point::new(*x, *y))));
+                }
+                Event::Mouse(MouseEvent::Exited { .. })
+                    if pointer.get().is_some_and(|(over, _)| over == *area) =>
+                {
+                    pointer.set(None);
+                }
+                _ => {}
+            }
+        }
+        if let (Some(scale), Event::Mouse(MouseEvent::Wheel { delta_y, x, y, .. })) =
+            (&self.scale, event)
+        {
+            return scale(Point::new(*x, *y), *delta_y, self.modifiers);
         }
         match (event, &self.wheel, &self.hover) {
             // Only if it goes more sideways than up or down.
@@ -146,6 +205,8 @@ impl Element for PointerWatchElement {
         };
         self.wheel = view.wheel.clone();
         self.hover = view.hover.clone();
+        self.scale = view.scale.clone();
+        self.place = view.place.clone();
         self.inner.update(&view.inner)
     }
     fn rebuild(&mut self) -> UpdateResult {
@@ -191,6 +252,11 @@ impl Element for PointerWatchElement {
         self.inner.flex_factor()
     }
     fn handle_event(&mut self, event: &Event, phase: Phase) -> bool {
+        // Leaving is told to everything around the pointer on the way up.
+        let left = matches!(event, Event::Mouse(MouseEvent::Exited { .. }));
+        if phase == Phase::Bubble && left && self.place.is_some() {
+            self.watch(event);
+        }
         // The first tick arrives while capturing. The dispatcher then sends the
         // rest of the gesture here as the target.
         if matches!(phase, Phase::Capture | Phase::Target) && self.watch(event) {

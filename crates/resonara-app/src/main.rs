@@ -9,6 +9,8 @@ mod theme;
 mod timeline;
 #[cfg(target_os = "macos")]
 mod title_bar;
+#[cfg(target_os = "macos")]
+mod trackpad;
 mod ui;
 #[cfg(test)]
 mod ui_tests;
@@ -56,6 +58,7 @@ mod region_editor;
 mod region_editor_menu;
 mod region_processing;
 mod routing;
+mod selection;
 mod send_editor;
 mod shell;
 
@@ -216,6 +219,16 @@ struct Daw {
     tool: State<usize>,
     /// Track and time where a click would split, while a click does that.
     cut: State<Option<(usize, f64)>>,
+    /// The selected time, also while the pointer changes it.
+    range: State<Option<selection::TimeRange>>,
+    range_drag: Rc<Cell<Option<selection::RangeDrag>>>,
+    range_copy: Rc<RefCell<Option<resonara_core::RangeCopy>>>,
+    /// The loop as it is shown; the project has the one that plays.
+    cycle: State<Option<resonara_core::Cycle>>,
+    cycle_drag: Rc<Cell<Option<selection::CycleDrag>>>,
+    /// Height of a track.
+    row: State<f32>,
+    pointer: ui::Pointer,
     view_start: State<f64>,
     view_span: State<f64>,
     focus: State<bool>,
@@ -326,6 +339,13 @@ impl Daw {
             snap: state(19, true),
             tool: state(20, 0),
             cut: state(49, None),
+            range: state(50, None),
+            range_drag: Rc::default(),
+            range_copy: Rc::default(),
+            cycle: state(51, None),
+            cycle_drag: Rc::default(),
+            row: state(52, theme::ROW),
+            pointer: Rc::default(),
             view_start: state(21, 0.),
             view_span: state(22, span),
             focus: state(23, false),
@@ -491,6 +511,7 @@ impl Daw {
             m.channels[i].pan.set(m.project.tracks[i].pan);
         }
         Self::refresh_bus_channels(&mut m);
+        self.refresh_ranges(&m);
         if waveforms {
             if self.profiler.borrow().active() {
                 self.profiler.borrow_mut().waveform_refreshes += 1;
@@ -513,7 +534,7 @@ impl Daw {
                     i,
                     if i == *selected { *clip } else { None },
                     width,
-                    theme::ROW,
+                    self.row.get(),
                     start,
                     span,
                     self.time_format.get().step(
@@ -564,7 +585,7 @@ impl Daw {
             c.frame.set(wave::frame(
                 c.mesh.clone(),
                 width,
-                theme::ROW,
+                self.row.get(),
                 self.view_start.get(),
                 self.view_span.get(),
                 -1.,
@@ -822,10 +843,13 @@ impl Daw {
             if m.project.duration() == 0 && !self.metronome.get() {
                 return Err("Import an audio file first, or enable the metronome".into());
             }
-            let start = if m.project.duration() > 0 && start >= m.project.duration() {
-                0
-            } else {
-                start
+            let duration = m.project.duration();
+            let cycle = m.project.cycle.filter(|cycle| cycle.enabled);
+            let start = match cycle {
+                Some(cycle) if start >= cycle.end => cycle.start,
+                Some(cycle) if cycle.contains(start) => start,
+                _ if duration > 0 && start >= duration => 0,
+                _ => start,
             };
             let a = if let Some(mut audio) = m.retired_audio.take() {
                 audio.update(&m.project)?;
@@ -1200,6 +1224,71 @@ impl Daw {
         self.view_span.set(span);
         self.view_start.set((center - ratio * span).max(0.));
         self.refresh(true);
+    }
+    /// Zoom the timeline around a distance from its left edge.
+    fn zoom_at(&self, factor: f64, x: f32) {
+        let old = self.view_span.get();
+        let span = (old * factor).clamp(0.05, 86400.);
+        let ratio = f64::from((x / self.timeline_width()).clamp(0., 1.));
+        self.suspend_follow();
+        self.view_span.set(span);
+        self.view_start
+            .set((self.view_start.get() + (old - span) * ratio).max(0.));
+        self.refresh(true);
+    }
+    /// Make all tracks taller or lower.
+    fn scale_rows(&self, factor: f32) {
+        let row = (self.row.get() * factor).clamp(theme::ROW_MIN, theme::ROW_MAX);
+        if row != self.row.get() {
+            self.row.set(row);
+            self.refresh(true);
+        }
+    }
+    /// The wheel with a modifier key: the time with Command or Control, the
+    /// height of the tracks with Option.
+    fn wheel_zoom(&self, x: f32, up: f32, modifiers: scarlet_ui::event::KeyModifiers) -> bool {
+        if modifiers.control || modifiers.super_key {
+            self.zoom_at(2f64.powf(-f64::from(up) / 240.), x);
+        } else if modifiers.alt {
+            self.scale_rows(2f32.powf(up / 240.));
+        } else {
+            return false;
+        }
+        true
+    }
+    /// Fingers moved apart by `scale` where the pointer is.
+    #[cfg(any(target_os = "macos", test))]
+    fn pinch(&self, scale: f64, vertical: bool) {
+        match self.pointer.get() {
+            Some((Area::Timeline, _)) if vertical => self.scale_rows(scale as f32),
+            Some((Area::Timeline, at)) => self.zoom_at(1. / scale, at.x - theme::HEADER),
+            Some((Area::Waveform, _)) if vertical => self.editor_amplitude(scale as f32),
+            Some((Area::Waveform, at)) => self.editor_zoom_at(1. / scale, at.x),
+            None => {}
+        }
+    }
+    /// A double tap with two fingers: closer to the selection, then back.
+    #[cfg(any(target_os = "macos", test))]
+    fn smart_zoom(&self) {
+        match self.pointer.get() {
+            Some((Area::Timeline, _)) => {
+                let before = (self.view_start.get(), self.view_span.get());
+                if self.selected_time().is_some() {
+                    self.zoom_selection();
+                }
+                if before == (self.view_start.get(), self.view_span.get()) {
+                    self.fit();
+                }
+            }
+            Some((Area::Waveform, _)) => {
+                if self.region_editor.selection.get().range().is_empty() {
+                    self.editor_fit();
+                } else {
+                    self.editor_zoom_selection();
+                }
+            }
+            None => {}
+        }
     }
     fn fit(&self) {
         let m = self.model.borrow();
@@ -1850,7 +1939,15 @@ impl Daw {
                 KeyCode::Char('e' | 'E') => self.open_dialog(FileAction::Export),
                 KeyCode::Char('z' | 'Z') => self.undo(modifiers.shift),
                 KeyCode::Char('y' | 'Y') => self.undo(true),
-                KeyCode::Char('d' | 'D') => self.duplicate(),
+                KeyCode::Char('d' | 'D') => self.duplicate_selection(),
+                KeyCode::Char('a' | 'A') => self.select_everything(),
+                KeyCode::Char('c' | 'C') => {
+                    self.copy_selection();
+                }
+                KeyCode::Char('x' | 'X') => self.cut_selection(),
+                KeyCode::Char('v' | 'V') if self.range_copy.borrow().is_some() => {
+                    self.paste_selection()
+                }
                 KeyCode::Char('v' | 'V')
                     if self.panel_visible.get()
                         && self.panel_mode() == lower_panel::PanelTab::Editor =>
@@ -1867,17 +1964,23 @@ impl Daw {
             KeyCode::Escape => {
                 self.routing_menu.set(None);
                 let dragging = self.model.borrow().drag.is_some();
+                let ranging = self.cancel_range_drag() || self.cancel_cycle_drag();
                 if !self.cancel_ruler_drag() {
                     self.cancel_drag();
                 }
-                if !dragging {
+                if dragging || ranging {
+                } else if self.range.get().is_some() {
+                    self.set_range(None);
+                } else {
                     self.use_tool(0);
                 }
             }
-            KeyCode::Delete | KeyCode::Backspace => self.delete(false),
+            KeyCode::Delete | KeyCode::Backspace => self.delete_selection(),
             KeyCode::Up => self.select(-1),
             KeyCode::Down => self.select(1),
-            KeyCode::Char('s' | 'S') => self.split(),
+            KeyCode::Char('s' | 'S') => self.split_selection(),
+            KeyCode::Char('l' | 'L') => self.toggle_loop(),
+            KeyCode::Char('z' | 'Z') => self.zoom_selection(),
             KeyCode::Char('c' | 'C') => self.toggle_metronome(),
             KeyCode::Char('m' | 'M') => {
                 let selected_bus = self.model.borrow().selected_bus;
@@ -1893,6 +1996,7 @@ impl Daw {
             KeyCode::Char('i' | 'I') => self.inspector.set(!self.inspector.get()),
             KeyCode::Char('1') => self.use_tool(0),
             KeyCode::Char('2') => self.use_tool(1),
+            KeyCode::Char('3') => self.use_tool(2),
             KeyCode::Char('+' | '=') => self.zoom(0.5),
             KeyCode::Char('-') => self.zoom(2.),
             KeyCode::Char('f' | 'F') => self.fit(),
@@ -1954,6 +2058,7 @@ impl View for Daw {
             &self.panel_tab,
             &self.snap,
             &self.tool,
+            &self.row,
             &self.view_start,
             &self.view_span,
             &self.dialog_error,
@@ -2026,7 +2131,16 @@ impl Application for Daw {
     }
     fn on_window_sync(&mut self, _: &WindowContext, window: &mut dyn scarlet_ui::PlatformWindow) {
         #[cfg(target_os = "macos")]
-        title_bar::place_buttons(window, f64::from(theme::GAP + shell::HEADER_BAR * 0.5));
+        {
+            title_bar::place_buttons(window, f64::from(theme::GAP + shell::HEADER_BAR * 0.5));
+            trackpad::listen(window);
+            for gesture in trackpad::take() {
+                match gesture {
+                    trackpad::Gesture::Pinch { scale, vertical } => self.pinch(scale, vertical),
+                    trackpad::Gesture::Tap => self.smart_zoom(),
+                }
+            }
+        }
         if self.move_window.take() {
             let _ = window.request_move();
         }

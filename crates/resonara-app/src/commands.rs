@@ -41,6 +41,14 @@ pub(super) enum Command {
     ZoomIn,
     ZoomOut,
     Fit,
+    ZoomRange,
+    TallerTracks,
+    LowerTracks,
+    Loop,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
     Help,
 }
 
@@ -90,8 +98,13 @@ pub(super) fn menu_bar() -> MenuBarModel {
                 item(Undo, "Undo", None),
                 item(Redo, "Redo", None),
                 MenuEntry::Separator,
-                item(Split, "Split at Playhead", None),
-                item(DeleteRegion, "Delete Region", None),
+                item(Cut, "Cut", None),
+                item(Copy, "Copy", None),
+                item(Paste, "Paste at Playhead", None),
+                item(DeleteRegion, "Delete", None),
+                item(SelectAll, "Select All", None),
+                MenuEntry::Separator,
+                item(Split, "Split at Playhead or Range", None),
             ],
         ),
         menu(
@@ -100,7 +113,7 @@ pub(super) fn menu_bar() -> MenuBarModel {
             vec![
                 item(AddTrack, "Add Audio Track", None),
                 item(AddAux, "Add Aux", None),
-                item(DuplicateTrack, "Duplicate Track", Some("Cmd+D")),
+                item(DuplicateTrack, "Duplicate Track or Range", Some("Cmd+D")),
                 MenuEntry::Separator,
                 item(MoveTrackUp, "Move Track Up", Some("Cmd+Option+Up")),
                 item(MoveTrackDown, "Move Track Down", Some("Cmd+Option+Down")),
@@ -115,6 +128,7 @@ pub(super) fn menu_bar() -> MenuBarModel {
                 item(Play, "Play or Stop", None),
                 item(Start, "Return to Start", None),
                 MenuEntry::Separator,
+                item(Loop, "Loop", None),
                 item(Metronome, "Metronome", None),
                 item(Follow, "Follow Playhead", None),
             ],
@@ -130,6 +144,10 @@ pub(super) fn menu_bar() -> MenuBarModel {
                 item(ZoomIn, "Zoom In", Some("Cmd+=")),
                 item(ZoomOut, "Zoom Out", Some("Cmd+-")),
                 item(Fit, "Fit Project", Some("Cmd+0")),
+                item(ZoomRange, "Zoom to Selection", None),
+                MenuEntry::Separator,
+                item(TallerTracks, "Taller Tracks", Some("Cmd+Option+=")),
+                item(LowerTracks, "Lower Tracks", Some("Cmd+Option+-")),
             ],
         ),
         menu(
@@ -167,14 +185,24 @@ impl Daw {
             Command::Export => self.open_dialog(FileAction::Export),
             Command::Undo => self.undo(false),
             Command::Redo => self.undo(true),
-            Command::Split => self.split(),
-            Command::DeleteRegion => self.delete(false),
+            Command::Split => self.split_selection(),
+            Command::DeleteRegion => self.delete_selection(),
+            Command::Cut => self.cut_selection(),
+            Command::Copy => {
+                self.copy_selection();
+            }
+            Command::Paste => self.paste_selection(),
+            Command::SelectAll => self.select_everything(),
+            Command::Loop => self.toggle_loop(),
+            Command::ZoomRange => self.zoom_selection(),
+            Command::TallerTracks => self.scale_rows(1.25),
+            Command::LowerTracks => self.scale_rows(0.8),
             Command::AddTrack => {
                 let any = !self.model.borrow().project.tracks.is_empty();
                 self.add_track(any.then_some(selected));
             }
             Command::AddAux => self.create_aux_route(None),
-            Command::DuplicateTrack => self.duplicate(),
+            Command::DuplicateTrack => self.duplicate_selection(),
             Command::MoveTrackUp if selected > 0 => self.move_track(selected, selected - 1),
             Command::MoveTrackUp => {}
             Command::MoveTrackDown => self.move_track(selected, selected + 1),
@@ -224,6 +252,7 @@ impl Daw {
         let message = match label {
             "Delete track" => "Track deleted",
             "Delete region" => "Region deleted",
+            "Delete range" => "Range deleted",
             "Delete bus and repair routes" => "Aux deleted",
             "Remove insert" => "Insert removed",
             "Remove send" => "Send removed",
@@ -327,6 +356,6 @@ mod tests {
                 check(entry, &mut seen);
             }
         }
-        assert_eq!(seen.len(), 26);
+        assert_eq!(seen.len(), 34);
     }
 }

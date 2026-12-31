@@ -13,6 +13,8 @@ pub struct Lit {
     /// The color while on, for a state such as mute.
     /// None for a plain switch, which has a neutral tone.
     pub color: Option<SystemColor>,
+    /// Room at the left and the right of the label.
+    pub sides: f32,
 }
 
 impl ButtonStyle for Lit {
@@ -77,7 +79,7 @@ impl ButtonStyle for Lit {
             button
                 .label
                 .color(text)
-                .padding_insets(EdgeInsets::new(7., 3., 7., 3.))
+                .padding_insets(EdgeInsets::new(self.sides, 3., self.sides, 3.))
                 .background(fill)
                 .clip_radius(theme::CONTROL_RADIUS)
                 .border_rounded(border, 1., theme::CONTROL_RADIUS)
@@ -106,12 +108,17 @@ pub fn lit(button: Button, on: bool, color: SystemColor) -> impl View + Clone {
     button.button_style(Lit {
         on,
         color: Some(color),
+        sides: 7.,
     })
 }
 
 /// Give `button` the look of a plain switch.
 pub fn switch(button: Button, on: bool) -> impl View + Clone {
-    button.button_style(Lit { on, color: None })
+    button.button_style(Lit {
+        on,
+        color: None,
+        sides: 7.,
+    })
 }
 
 /// A switch with a short text, such as Snap.
@@ -127,6 +134,21 @@ pub fn lit_text(
     action: impl Fn() + 'static,
 ) -> impl View + Clone {
     lit(Button::new(text).font_size(11.).on_click(action), on, color).accessibility_selected(on)
+}
+
+/// The switch of an insert or a send, 26 by 22: a small icon and its room fill
+/// that exactly, which keeps the icon in the middle.
+pub fn power(on: bool, action: impl Fn() + 'static) -> impl View + Clone {
+    Button::icon_only(Icon::Power)
+        .icon_size(IconSize::Small)
+        .on_click(action)
+        .button_style(Lit {
+            on,
+            color: None,
+            sides: 5.,
+        })
+        .frame(26., 22.)
+        .accessibility_selected(on)
 }
 
 /// A tool bar switch with an icon that is filled while on.

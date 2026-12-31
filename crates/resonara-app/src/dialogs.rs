@@ -197,18 +197,25 @@ impl Daw {
             ("Space", "Play or stop"),
             ("Home", "Return to the start"),
             ("← →", "Move the playhead by 100 ms"),
-            ("1 · 2", "Pointer · split tool"),
+            ("1 · 2 · 3", "Pointer · split · range tool"),
             ("⌥ Click", "Split a region at the pointer"),
-            ("S", "Split at the playhead"),
+            ("⇧ Click", "Extend the range to the pointer"),
+            ("S", "Split at the playhead, or at both ends of the range"),
+            ("L", "Loop the range, or switch the loop"),
+            ("Z", "Zoom to the range or the region"),
             ("C", "Metronome"),
             ("+ −", "Zoom"),
+            ("Pinch · ⌘ Wheel", "Zoom around the pointer"),
+            ("⌥ Pinch · ⌥ Wheel", "Height of the tracks"),
             ("F", "Fit the project"),
             ("I · X · E", "Inspector · mixer · region editor"),
             ("↑ ↓", "Select a track"),
             ("M", "Mute the selected channel"),
-            ("Delete", "Delete the selected region"),
+            ("Delete", "Delete the range or the region"),
             ("⌘Z · ⇧⌘Z", "Undo · redo"),
-            ("⌘D", "Duplicate the track"),
+            ("⌘X · ⌘C · ⌘V", "Cut · copy · paste at the playhead"),
+            ("⌘D", "Duplicate the range or the track"),
+            ("⌘A · Esc", "Select everything · nothing"),
             ("⌘I · ⌘E", "Import audio · export a mixdown"),
             ("⌘O · ⌘S", "Open · save"),
         ];
@@ -568,7 +575,8 @@ impl Daw {
                 },
             )
         };
-        let mut keys = vec![
+        let keys = vec![
+            primary('v', false),
             primary('s', false),
             primary('s', true),
             primary('o', false),
@@ -578,6 +586,9 @@ impl Daw {
             primary('z', true),
             primary('y', false),
             primary('d', false),
+            primary('a', false),
+            primary('c', false),
+            primary('x', false),
             plain(KeyCode::Space),
             plain(KeyCode::Home),
             plain(KeyCode::Escape),
@@ -595,6 +606,9 @@ impl Daw {
             plain(KeyCode::Char('i')),
             plain(KeyCode::Char('1')),
             plain(KeyCode::Char('2')),
+            plain(KeyCode::Char('3')),
+            plain(KeyCode::Char('l')),
+            plain(KeyCode::Char('z')),
             plain(KeyCode::Char('=')),
             plain(KeyCode::Char('+')),
             shifted(KeyCode::Char('+')),
@@ -603,9 +617,6 @@ impl Daw {
             plain(KeyCode::Char('f')),
             plain(KeyCode::F(9)),
         ];
-        if self.panel_visible.get() && self.panel_mode() == lower_panel::PanelTab::Editor {
-            keys.push(primary('v', false));
-        }
         let mut view = content;
         for (shortcut, keycode, modifiers) in keys {
             let s = self.clone();

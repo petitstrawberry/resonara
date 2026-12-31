@@ -220,6 +220,8 @@ struct Voices {
     seen: Option<[LiveKey; KEYS]>,
     /// The arrangement moved: compare held keys with it before playing on.
     resync: bool,
+    /// The arrangement starts over: strike held notes again.
+    repeat: bool,
     events: Vec<NoteEvent>,
 }
 impl Voices {
@@ -229,6 +231,7 @@ impl Voices {
             played: 0,
             seen: None,
             resync: true,
+            repeat: false,
             events: Vec::with_capacity(MAX_NOTE_EVENTS),
         }
     }
@@ -238,6 +241,7 @@ impl Voices {
         self.played = 0;
         self.seen = None;
         self.resync = true;
+        self.repeat = false;
     }
     fn pressed(&self, key: usize, state: LiveKey) -> bool {
         match &self.seen {
@@ -261,7 +265,7 @@ impl Voices {
             kind: NoteEventKind::Off,
         });
     }
-    /// Collect the events of a block. At most three per key precede the
+    /// Collect the events of a block. At most four per key precede the
     /// arrangement's own; when those do not fit, the rest is caught up by the
     /// next block's comparison.
     fn collect(&mut self, track: usize, frames: usize, input: NoteInput) {
@@ -289,7 +293,7 @@ impl Voices {
             }
         }
         self.seen = Some(seen);
-        if !input.playing {
+        if std::mem::replace(&mut self.repeat, false) || !input.playing {
             if self.scheduled != 0 {
                 for key in 0..KEYS as u8 {
                     if self.scheduled & !self.played & 1 << key != 0 {
@@ -299,6 +303,8 @@ impl Voices {
                 self.scheduled = 0;
             }
             self.resync = true;
+        }
+        if !input.playing {
             return;
         }
         let Some(schedule) = input.schedules.get(track) else {
@@ -729,6 +735,14 @@ impl CompiledGraph {
             }
         }
     }
+    /// The transport went back to the start of its loop. Effects ring on.
+    pub(crate) fn repeat_notes(&mut self) {
+        for op in &mut self.operations {
+            if let RuntimeProcessor::Instrument { voices, .. } = &mut op.processor {
+                voices.repeat = true;
+            }
+        }
+    }
     /// Keys are down, or have changed since the last rendered block.
     pub(crate) fn keys_pending(&self, keys: &LiveKeys) -> bool {
         self.operations.iter().any(|op| match &op.processor {
@@ -1076,6 +1090,15 @@ mod voice_tests {
         player.block(0., false);
         player.keys.target(Some(1));
         assert_eq!(player.block(0., false), [(0, 60, false)]);
+    }
+    #[test]
+    fn a_loop_strikes_a_note_that_lasts_through_it_again() {
+        let mut player = Player::new(&[(0, 5000, 60)]);
+        assert_eq!(player.block(0., true).len(), 1);
+        assert!(player.block(64., true).is_empty());
+        player.voices.repeat = true;
+        assert_eq!(player.block(10., true), [(0, 60, false), (0, 60, true)]);
+        assert!(player.block(74., true).is_empty());
     }
     #[test]
     fn a_crowded_block_catches_up_in_the_next() {

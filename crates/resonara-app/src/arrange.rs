@@ -1,8 +1,9 @@
 //! The arrangement: its tools, the ruler and a row for each track, with the
 //! header of the track beside its regions.
 use super::commands::TrackDrag;
+use super::selection::range_shade;
 use super::*;
-use crate::theme::{self, HEADER, ROW, RULER};
+use crate::theme::{self, HEADER, LOOP, RULER};
 use crate::timeline::TickKind;
 use crate::widgets::lit;
 
@@ -92,8 +93,9 @@ impl Daw {
                 Picker::new(self.tool.clone())
                     .option(0usize, "Pointer")
                     .option(1usize, "Split")
+                    .option(2usize, "Range")
                     .style(PickerStyle::Segmented)
-                    .help("Pointer selects, moves and trims · 1. Split cuts a region where it is clicked · 2, or hold Option/Alt. Esc goes back to Pointer"),
+                    .help("Pointer selects, moves and trims · 1. Split cuts a region where it is clicked · 2, or hold Option/Alt. Range selects time on some tracks · 3, or drag from an empty place. Esc goes back to Pointer"),
                 lit::switch_text(&self.snap_caption(), self.snap.get(), move || {
                     snap.snap.set(!snap.snap.get())
                 })
@@ -295,7 +297,7 @@ impl Daw {
         };
         AnyView::new(
             row! {
-                Rectangle::new().fill(theme::track_color(index)).frame(3., ROW - 12.),
+                Rectangle::new().fill(theme::track_color(index)).frame(3., self.row.get() - 12.),
                 vstack! {
                     row! {
                         theme::digits(format!("{:02}", index + 1), 11.).tone(TextTone::Secondary),
@@ -338,7 +340,7 @@ impl Daw {
             }
             .spacing(0.)
             .padding_insets(EdgeInsets::new(6., 0., 0., 0.))
-            .frame(HEADER, ROW)
+            .frame(HEADER, self.row.get())
             .background(fill)
             .on_click(move || select.choose(index, None))
             .context_menu(self.track_menu(index))
@@ -357,10 +359,12 @@ impl Daw {
             Box::new(SgfxCanvas::from_state(
                 c.canvas,
                 width,
-                ROW,
+                self.row.get(),
                 c.frame.clone(),
             )),
-            Box::new(playhead(self.playhead.clone(), start, span, false).frame(width, ROW)),
+            Box::new(
+                playhead(self.playhead.clone(), start, span, false).frame(width, self.row.get()),
+            ),
         ];
         for (ci, clip) in t.clips.iter().enumerate() {
             let Some(projection) =
@@ -382,7 +386,7 @@ impl Daw {
                 ));
             }
             if clip.source_channels == 2 && visible > 24. {
-                for lane in wave::lanes(clip.source_channels, ROW) {
+                for lane in wave::lanes(clip.source_channels, self.row.get()) {
                     layers.push(Box::new(
                         Text::new(if lane.channel == 0 { "L" } else { "R" })
                             .font_size(8.)
@@ -394,18 +398,30 @@ impl Daw {
             }
         }
         layers.push(Box::new(
-            cut_line(self.cut.clone(), index, start, span).frame(width, ROW),
+            range_shade(
+                self.range.clone(),
+                index,
+                start,
+                span,
+                m.project.sample_rate,
+            )
+            .frame(width, self.row.get()),
+        ));
+        layers.push(Box::new(
+            cut_line(self.cut.clone(), index, start, span).frame(width, self.row.get()),
         ));
         let hover = self.clone();
+        let zoom = self.clone();
         layers.push(Box::new(PointerWatch::hover(
-            Size::new(width, ROW),
+            Size::new(width, self.row.get()),
             move |at, modifiers| hover.preview_cut(at.map(|at| (index, at.x)), modifiers.alt),
+            move |at, up, modifiers| zoom.wheel_zoom(at.x, up, modifiers),
         )));
         let s = self.clone();
         AnyView::new(
             ZStack::new(layers)
                 .alignment(Alignment::TopLeading)
-                .frame(width, ROW)
+                .frame(width, self.row.get())
                 .clip()
                 .on_drag_gesture(
                     DragGesture::new().minimum_distance(0.),
@@ -415,27 +431,40 @@ impl Daw {
                             s.preview_cut(Some((index, drag.start.x)), drag.modifiers.alt);
                         }
                         GesturePhase::Started => {
-                            s.clip_press(index, drag.start.x, drag.click_count as u32);
-                            if drag.location != drag.start {
+                            s.range_press(
+                                index,
+                                drag.start,
+                                drag.click_count as u32,
+                                drag.modifiers.shift,
+                            );
+                            if drag.location != drag.start && !s.range_move(drag.location) {
                                 s.clip_drag(drag.location.x);
                             }
                         }
                         GesturePhase::Moved => {
-                            s.clip_drag(drag.location.x);
+                            if !s.range_move(drag.location) {
+                                s.clip_drag(drag.location.x);
+                            }
                         }
                         GesturePhase::Ended => {
-                            s.clip_release();
+                            if !s.range_release() {
+                                s.clip_release();
+                            }
                         }
-                        _ => s.cancel_drag(),
+                        _ => {
+                            s.cancel_range_drag();
+                            s.cancel_drag();
+                        }
                     },
                 )
+                .context_menu(self.range_menu())
                 .accessibility_label(format!("Regions of {}", t.name)),
         )
     }
 
     pub(super) fn track_row(&self, index: usize) -> AnyView {
         if index >= self.model.borrow().project.tracks.len() {
-            return AnyView::new(Spacer::new().frame(1., ROW));
+            return AnyView::new(Spacer::new().frame(1., self.row.get()));
         }
         let width = self.timeline_width();
         let (moved, over) = (self.clone(), self.clone());
@@ -443,7 +472,7 @@ impl Daw {
         let mark = if self.track_over.get() == Some(index) {
             Rectangle::new()
                 .fill(SystemColor::Primary.with_opacity(0.12))
-                .frame(HEADER + width, ROW)
+                .frame(HEADER + width, self.row.get())
         } else {
             Rectangle::new().fill(Color::CLEAR).frame(0., 0.)
         };
@@ -455,7 +484,7 @@ impl Daw {
                 Box::new(mark),
             ])
             .alignment(Alignment::TopLeading)
-            .frame(HEADER + width, ROW)
+            .frame(HEADER + width, self.row.get())
             .drop_destination(move |track: TrackDrag, _| {
                 moved.track_over.set(None);
                 moved.move_track(track.0, index);
@@ -504,15 +533,16 @@ impl Daw {
         let size = self.arrangement_size.get();
         let width = self.timeline_width();
         let count = self.model.borrow().project.tracks.len();
-        let rows_height = (size.height - TOOLS - RULER - 1.).max(100.);
+        let rows_height = (size.height - TOOLS - RULER - LOOP - 1.).max(100.);
         let content = if count == 0 {
             self.empty_arrangement(size.width, rows_height)
         } else {
             let rows = self.clone();
+            let row = self.row.get();
             AnyView::new(
-                ScrollView::new(LazyVStack::new(count, ROW, move |i| rows.track_row(i)))
+                ScrollView::new(LazyVStack::new(count, row, move |i| rows.track_row(i)))
                     .vertical()
-                    .content_size(HEADER + width, count as f32 * ROW)
+                    .content_size(HEADER + width, count as f32 * row)
                     .frame(size.width, rows_height),
             )
         };
@@ -521,6 +551,7 @@ impl Daw {
                 self.arrange_tools(),
                 Rectangle::new().fill(SystemColor::Divider).frame_height(1.),
                 self.ruler_row(width),
+                self.loop_row(width),
                 content
             }
             .spacing(0.)
@@ -536,6 +567,7 @@ impl Daw {
         let resize = self.clone();
         AnyView::new(
             PointerWatch::wheel(layout, move |dx| wheel.scroll_wheel(dx))
+                .place(Area::Timeline, self.pointer.clone())
                 .frame(f32::INFINITY, f32::INFINITY)
                 .border_rounded(edge, 2., theme::PANEL_RADIUS)
                 .drop_destination(move |files: DroppedFiles, _| {

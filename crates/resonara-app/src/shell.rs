@@ -124,6 +124,12 @@ impl Daw {
                 ),
                 self.tool_text("■", "Stop playback", |s| s.stop_audio(true)),
                 self.switch(
+                    Icon::Repeat,
+                    "Loop · L · repeats the selected range",
+                    self.model.borrow().project.cycle.is_some_and(|cycle| cycle.enabled),
+                    |s| s.toggle_loop(),
+                ),
+                self.switch(
                     Icon::Music,
                     "Metronome · C · accented bar starts",
                     self.metronome.get(),

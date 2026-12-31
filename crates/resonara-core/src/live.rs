@@ -112,6 +112,7 @@ impl Playback {
     ) -> Result<(Self, PlaybackRenderer)> {
         let controls = Arc::new(Controls::new(project));
         controls.metronome.store(metronome, Ordering::Relaxed);
+        controls.cycle.set(project.cycle);
         let mut engine = Box::new(Engine::try_new(
             project,
             controls.clone(),
@@ -171,6 +172,7 @@ impl Playback {
             ) {
                 control.store(send.gain.to_bits(), Ordering::Relaxed);
             }
+            self.controls.cycle.set(project.cycle);
             self.controls
                 .master
                 .store(project.master.to_bits(), Ordering::Relaxed);
@@ -238,6 +240,8 @@ impl Playback {
         controls.error = self.controls.error.clone();
         controls.metronome = self.controls.metronome.clone();
         controls.keys = self.controls.keys.clone();
+        controls.cycle = self.controls.cycle.clone();
+        controls.cycle.set(project.cycle);
         let next_controls = engine.controls.clone();
         self.close_editors()?;
         let owners = engine.take_keyed_plugin_owners();

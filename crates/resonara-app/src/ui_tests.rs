@@ -1142,3 +1142,181 @@ fn a_cut_keeps_playing_and_leaves_the_grid_when_it_misses_the_region() {
     assert_eq!(controls.seek.load(Ordering::Relaxed), seek);
     assert!(controls.playing.load(Ordering::Relaxed));
 }
+
+/// The range as seconds and tracks.
+fn ranged(s: &Daw) -> Option<(f64, f64, usize, usize)> {
+    let rate = f64::from(s.model.borrow().project.sample_rate);
+    let tenth = |frame: u64| (frame as f64 / rate * 10.).round() / 10.;
+    s.range
+        .get()
+        .map(|r| (tenth(r.start), tenth(r.end), r.first, r.last))
+}
+fn rounded_starts(s: &Daw) -> Vec<f64> {
+    starts(s)
+        .iter()
+        .map(|at| (at * 10.).round() / 10.)
+        .collect()
+}
+
+#[test]
+fn dragging_an_empty_place_selects_time_across_tracks() {
+    let (s, mut ui, at) = cut_fixture();
+    ui.press(at(0.5));
+    let mut below = at(2.);
+    below.y += ROW;
+    ui.drag_to(below);
+    ui.release(below);
+    assert_eq!(ranged(&s), Some((0.5, 2., 0, 1)));
+    assert_eq!(undo_count(&s), 0);
+    assert!((s.playhead.get() - 0.5).abs() < 0.02);
+    ui.key(KeyCode::Escape);
+    assert_eq!(ranged(&s), None);
+    // A region moves instead, unless the range tool is chosen.
+    ui.key(KeyCode::Char('3'));
+    ui.press(at(1.5));
+    ui.drag_to(at(2.));
+    ui.release(at(2.));
+    assert_eq!(ranged(&s), Some((1.5, 2., 0, 0)));
+    assert_eq!(rounded_starts(&s), [1.]);
+}
+
+#[test]
+fn a_range_is_moved_deleted_copied_and_repeated() {
+    let (s, mut ui, at) = cut_fixture();
+    let select = |ui: &mut Screen| {
+        ui.key(KeyCode::Char('3'));
+        ui.press(at(1.5));
+        ui.drag_to(at(2.));
+        ui.release(at(2.));
+        ui.key(KeyCode::Char('1'));
+    };
+    select(&mut ui);
+    ui.press(at(1.7));
+    ui.drag_to(at(3.3));
+    assert_eq!(rounded_starts(&s), [1.]);
+    ui.release(at(3.3));
+    assert_eq!(rounded_starts(&s), [1., 2., 3.1]);
+    assert_eq!(ranged(&s), Some((3.1, 3.6, 0, 0)));
+    ui.key(KeyCode::Delete);
+    assert_eq!(rounded_starts(&s), [1., 2.]);
+    s.undo(false);
+    s.undo(false);
+    assert_eq!(rounded_starts(&s), [1.]);
+    ui.key(KeyCode::Escape);
+    select(&mut ui);
+    ui.chord(KeyCode::Char('c'), command());
+    ui.chord(KeyCode::Char('d'), command());
+    assert_eq!(rounded_starts(&s), [1., 2., 2.5]);
+    assert_eq!(ranged(&s), Some((2., 2.5, 0, 0)));
+    s.seek(3.5);
+    ui.chord(KeyCode::Char('v'), command());
+    assert_eq!(rounded_starts(&s), [1., 2., 2.5, 3.5]);
+}
+
+#[test]
+fn a_click_inside_the_range_chooses_the_region_and_escape_ends_a_drag() {
+    let (s, mut ui, at) = cut_fixture();
+    s.select_everything();
+    ui.settle();
+    let all = ranged(&s);
+    ui.press(at(2.));
+    ui.drag_to(at(3.));
+    assert_ne!(ranged(&s), all);
+    ui.key(KeyCode::Escape);
+    ui.release(at(3.));
+    assert_eq!((ranged(&s), undo_count(&s)), (all, 0));
+    ui.click_at(at(2.));
+    assert_eq!(ranged(&s), None);
+    assert_eq!(s.model.borrow().clip, Some(0));
+}
+
+#[test]
+fn the_loop_is_drawn_switched_and_played() {
+    let (s, mut ui, _) = cut_fixture();
+    let strip = ui.one("Loop range").bounds;
+    let at = |seconds: f64| {
+        Point::new(
+            strip.origin.x + (seconds / 4.) as f32 * strip.size.width,
+            strip.origin.y + 7.,
+        )
+    };
+    let shown = |s: &Daw| {
+        let p = &s.model.borrow().project;
+        p.cycle.map(|c| {
+            let tenth = |f: u64| (f as f64 / f64::from(p.sample_rate) * 10.).round() / 10.;
+            (tenth(c.start), tenth(c.end), c.enabled)
+        })
+    };
+    ui.press(at(1.));
+    ui.drag_to(at(2.));
+    assert_eq!(shown(&s), None);
+    ui.release(at(2.));
+    assert_eq!(shown(&s), Some((1., 2., true)));
+    // Its end, its place, and a click.
+    ui.press(at(2.));
+    ui.drag_to(at(1.5));
+    ui.release(at(1.5));
+    ui.press(at(1.2));
+    ui.drag_to(at(2.2));
+    ui.release(at(2.2));
+    assert_eq!(shown(&s), Some((2., 2.5, true)));
+    ui.click_at(at(2.2));
+    assert_eq!(shown(&s), Some((2., 2.5, false)));
+    ui.key(KeyCode::Char('l'));
+    assert_eq!(shown(&s), Some((2., 2.5, true)));
+    assert_eq!(undo_count(&s), 5);
+    s.seek(2.4);
+    s.play();
+    {
+        let m = s.model.borrow();
+        let audio = m.audio.as_ref().unwrap();
+        audio.render(m.project.sample_rate as usize / 5);
+        let position = audio.controls.position.load(Ordering::Relaxed) as f64;
+        let seconds = position / f64::from(m.project.sample_rate);
+        assert!((seconds - 2.1).abs() < 0.02, "{seconds}");
+    }
+}
+
+#[test]
+fn gestures_and_the_wheel_zoom_around_the_pointer() {
+    use scarlet_ui::event::{ScrollSource, WheelPhase};
+    let (s, mut ui, at) = cut_fixture();
+    let under = |s: &Daw| s.view_start.get() + s.view_span.get() * 0.5;
+    ui.drag_to(at(2.));
+    s.pinch(2., false);
+    assert!((s.view_span.get() - 2.).abs() < 1e-9);
+    assert!((under(&s) - 2.).abs() < 0.01);
+    s.pinch(2., true);
+    assert_eq!(s.row.get(), ROW * 2.);
+    ui.settle();
+    assert_eq!(ui.one("Regions of Track 0").bounds.size.height, ROW * 2.);
+    let wheel = |ui: &mut Screen, modifiers, delta_y| {
+        ui.send(Event::ModifiersChanged(modifiers));
+        let p = at(2.);
+        ui.send(Event::Mouse(MouseEvent::Wheel {
+            delta_x: 0.,
+            delta_y,
+            x: p.x,
+            y: p.y,
+            phase: WheelPhase::Moved,
+            source: ScrollSource::Wheel,
+        }));
+    };
+    wheel(&mut ui, command(), 240.);
+    assert!((s.view_span.get() - 1.).abs() < 1e-9);
+    wheel(&mut ui, alt(), -240.);
+    assert_eq!(s.row.get(), ROW);
+    wheel(&mut ui, KeyModifiers::default(), 60.);
+    assert!((s.view_span.get() - 1.).abs() < 1e-9);
+    // Two fingers twice: to the region, and back to everything.
+    s.choose(0, Some(0));
+    s.smart_zoom();
+    assert!((s.view_span.get() - 2.2).abs() < 1e-9);
+    s.smart_zoom();
+    assert_eq!(s.view_start.get(), 0.);
+    // Beside the timeline nothing happens.
+    ui.drag_to(Point::new(5., 5.));
+    let span = s.view_span.get();
+    s.pinch(2., false);
+    assert_eq!(s.view_span.get(), span);
+}

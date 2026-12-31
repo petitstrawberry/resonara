@@ -15,6 +15,8 @@ pub mod plugins;
 pub use notes::{Instrument, LiveKeys, Note, NoteRegion};
 pub use plugins::{ClapInsert, ClapParameter};
 pub use resonara_clap::PluginOwner;
+pub mod range;
+pub use range::{Cycle, CycleControl, RangeCopy};
 pub mod routing;
 pub use routing::{Bus, BusId, BusKind, ChannelRouting, Destination, Insert, InsertKind, Send};
 mod region_edit;
@@ -104,6 +106,9 @@ pub struct Project {
     pub tempo: f64,
     #[serde(default)]
     pub time_signature: TimeSignature,
+    /// Repeated by playback, not by exports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cycle: Option<Cycle>,
 }
 fn default_tempo() -> f64 {
     120.
@@ -118,6 +123,7 @@ impl Default for Project {
             master: 1.0,
             tempo: default_tempo(),
             time_signature: TimeSignature::default(),
+            cycle: None,
         }
     }
 }
@@ -130,6 +136,7 @@ impl Project {
             || !self.time_signature.valid()
             || !self.tempo.is_finite()
             || !(20.0..=400.0).contains(&self.tempo)
+            || self.cycle.is_some_and(|cycle| !cycle.valid())
         {
             return Err("Invalid project header".into());
         }
@@ -462,6 +469,8 @@ pub struct Controls {
     /// Coalesced transport seek, consumed only by the audio thread.
     pub seek: Arc<AtomicU64>,
     pub playing: Arc<AtomicBool>,
+    /// Repeated by playback. New controls have no loop, so exports do not either.
+    pub cycle: Arc<CycleControl>,
     pub error: Arc<AtomicBool>,
     /// Keys played by hand, which sound also while the transport is stopped.
     pub keys: Arc<LiveKeys>,
@@ -514,6 +523,7 @@ impl Controls {
             position: Arc::new(AtomicU64::new(0)),
             seek: Arc::new(AtomicU64::new(u64::MAX)),
             playing: Arc::new(AtomicBool::new(true)),
+            cycle: Arc::default(),
             error: Arc::new(AtomicBool::new(false)),
             keys: Arc::new(LiveKeys::default()),
             unavailable_plugins: AtomicU32::new(0),
@@ -530,6 +540,8 @@ pub struct Engine {
     position: f64,
     step: f64,
     clock_only: bool,
+    /// Ends of the loop, in project frames.
+    cycle: Option<(u64, u64)>,
     metronome: metronome::Metronome,
     graph: graph::CompiledGraph,
     faulted: bool,
@@ -684,8 +696,12 @@ impl Engine {
         // The UI may read transport state before the first device callback.
         // Publish the requested start immediately rather than briefly jumping
         // to zero (which can be outside a panned arrangement viewport).
+        let looped = controls
+            .cycle
+            .read(None)
+            .is_some_and(|(_, end)| start < end);
         controls.position.store(
-            if clock_only {
+            if clock_only || looped {
                 start
             } else {
                 start.min(duration)
@@ -698,6 +714,7 @@ impl Engine {
             position: start as f64,
             step: p.sample_rate as f64 / device_rate as f64,
             clock_only,
+            cycle: None,
             metronome: metronome::Metronome::new(p, device_rate),
             graph,
             faulted: false,
@@ -791,7 +808,8 @@ impl Engine {
         let metronome_enabled = self.controls.metronome.load(Ordering::Relaxed);
         self.clock_only |= self.sources.duration == 0 && metronome_enabled;
         let quantum = self.graph.info().quantum;
-        for chunk in out.chunks_mut(channels.saturating_mul(quantum)) {
+        let mut rest = out;
+        while !rest.is_empty() {
             self.refresh_insert_controls();
             let seek = self.controls.seek.swap(u64::MAX, Ordering::AcqRel);
             if seek != u64::MAX {
@@ -799,20 +817,33 @@ impl Engine {
                     self.controls.playing.store(true, Ordering::Relaxed);
                 }
                 let start = seek & !(1u64 << 63);
-                self.position = if self.clock_only {
-                    start
-                } else {
-                    start.min(self.sources.duration)
-                } as f64;
+                self.cycle = self.controls.cycle.read(self.cycle);
+                self.position = self.reachable(start) as f64;
                 self.graph.reset_transport();
             }
-            let frames = chunk.len().div_ceil(channels);
+            self.cycle = self.controls.cycle.read(self.cycle);
+            // Playback that began behind the loop goes on to the end.
+            let cycle = self
+                .cycle
+                .map(|(start, end)| (start as f64, end as f64))
+                .filter(|(_, end)| self.position < *end);
+            let mut frames = rest.len().div_ceil(channels).min(quantum);
+            if let Some((_, end)) = cycle {
+                // A block ends with the loop.
+                let left = ((end - self.position) / self.step).ceil().max(1.);
+                frames = frames.min(left as usize);
+            }
+            let (chunk, later) = rest.split_at_mut((frames * channels).min(rest.len()));
+            rest = later;
             let mut active = 0;
             let from = self.position;
             let playing = self.controls.playing.load(Ordering::Acquire);
             if !self.faulted && playing {
                 for position in &mut self.positions[..frames] {
-                    if !self.clock_only && self.position >= self.sources.duration as f64 {
+                    if !self.clock_only
+                        && cycle.is_none()
+                        && self.position >= self.sources.duration as f64
+                    {
                         break;
                     }
                     *position = self.position;
@@ -995,15 +1026,22 @@ impl Engine {
             self.controls
                 .master_peak_right
                 .fetch_max(master_peak[1].to_bits(), Ordering::Relaxed);
+            if let Some((start, end)) = cycle.filter(|(_, end)| self.position >= *end) {
+                self.position = start + (self.position - end) % (end - start);
+                self.graph.repeat_notes();
+            }
         }
-        self.controls.position.store(
-            if self.clock_only {
-                self.position as u64
-            } else {
-                (self.position as u64).min(self.sources.duration)
-            },
-            Ordering::Relaxed,
-        );
+        self.controls
+            .position
+            .store(self.reachable(self.position as u64), Ordering::Relaxed);
+    }
+    /// A position, or the end of the project if playback would stop there.
+    fn reachable(&self, frame: u64) -> u64 {
+        if self.clock_only || self.cycle.is_some_and(|(_, end)| frame < end) {
+            frame
+        } else {
+            frame.min(self.sources.duration)
+        }
     }
 }
 pub trait OutputSample: Copy {

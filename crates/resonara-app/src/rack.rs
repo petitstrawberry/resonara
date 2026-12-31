@@ -160,16 +160,9 @@ impl Daw {
                 theme::digits(format!("{}", slot + 1), 10.)
                     .tone(TextTone::Tertiary)
                     .frame_width(12.),
-                lit::switch(
-                    Button::icon_only(Icon::Power)
-                        .icon_size(IconSize::Small)
-                        .on_click(move || power.toggle_insert(target, slot)),
-                    !bypassed,
-                )
-                .frame(26., 22.)
+                lit::power(!bypassed, move || power.toggle_insert(target, slot))
                 .help(if bypassed { "Bypassed · click to enable" } else { "Active · click to bypass" })
-                .accessibility_label(format!("Enable insert {}", slot + 1))
-                .accessibility_selected(!bypassed),
+                .accessibility_label(format!("Enable insert {}", slot + 1)),
                 Button::new(theme::elide(&name, 18))
                     .font_size(12.)
                     .header_style()
@@ -326,16 +319,11 @@ impl Daw {
         let context = self.send_actions_menu(target, slot, send);
         AnyView::new(
             row! {
-                lit::switch(
-                    Button::icon_only(Icon::Power)
-                        .icon_size(IconSize::Small)
-                        .on_click(move || enable.edit_send(target, slot, routing::SendEdit::Enable)),
-                    send.enabled,
-                )
-                .frame(26., 22.)
+                lit::power(send.enabled, move || {
+                    enable.edit_send(target, slot, routing::SendEdit::Enable)
+                })
                 .help(if send.enabled { "Active · click to bypass" } else { "Bypassed · click to enable" })
-                .accessibility_label(format!("Enable send to {name}"))
-                .accessibility_selected(send.enabled),
+                .accessibility_label(format!("Enable send to {name}")),
                 Button::new(theme::elide(&name, 14))
                     .font_size(12.)
                     .header_style()
