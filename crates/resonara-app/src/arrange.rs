@@ -38,6 +38,38 @@ fn playhead(position: State<f64>, start: f64, span: f64, marker: bool) -> impl V
     .accessibility_hidden(true)
 }
 
+/// Where a click would cut a region of a track.
+fn cut_line(
+    cut: State<Option<(usize, f64)>>,
+    index: usize,
+    start: f64,
+    span: f64,
+) -> impl View + Clone {
+    let at = cut.clone();
+    Drawing::new(move |ctx, size| {
+        let Some((_, seconds)) = at.get().filter(|(track, _)| *track == index) else {
+            return;
+        };
+        let x = ((seconds - start) / span) as f32 * size.width;
+        let ink = ColorPalette::current().text_primary();
+        let mut y = 0.;
+        while y < size.height {
+            ctx.fill_rect(Rect::from_xywh(x - 0.75, y, 1.5, 5.), ink);
+            y += 8.;
+        }
+        for (edge, inside) in [(0., 7.), (size.height, size.height - 7.)] {
+            let mark = [
+                Point::new(x - 5., edge),
+                Point::new(x + 5., edge),
+                Point::new(x, inside),
+            ];
+            ctx.fill_path(&mark, ink);
+        }
+    })
+    .redraw_on(&cut)
+    .accessibility_hidden(true)
+}
+
 impl Daw {
     fn snap_caption(&self) -> String {
         if self.snap.get() {
@@ -61,7 +93,7 @@ impl Daw {
                     .option(0usize, "Pointer")
                     .option(1usize, "Split")
                     .style(PickerStyle::Segmented)
-                    .help("Pointer selects, moves and trims · 1. Split cuts a region where it is clicked · 2"),
+                    .help("Pointer selects, moves and trims · 1. Split cuts a region where it is clicked · 2, or hold Option/Alt. Esc goes back to Pointer"),
                 lit::switch_text(&self.snap_caption(), self.snap.get(), move || {
                     snap.snap.set(!snap.snap.get())
                 })
@@ -361,6 +393,14 @@ impl Daw {
                 }
             }
         }
+        layers.push(Box::new(
+            cut_line(self.cut.clone(), index, start, span).frame(width, ROW),
+        ));
+        let hover = self.clone();
+        layers.push(Box::new(PointerWatch::hover(
+            Size::new(width, ROW),
+            move |at, modifiers| hover.preview_cut(at.map(|at| (index, at.x)), modifiers.alt),
+        )));
         let s = self.clone();
         AnyView::new(
             ZStack::new(layers)
@@ -370,6 +410,10 @@ impl Daw {
                 .on_drag_gesture(
                     DragGesture::new().minimum_distance(0.),
                     move |drag| match drag.phase {
+                        GesturePhase::Started if s.tool.get() == 1 || drag.modifiers.alt => {
+                            s.cut_press(index, drag.start.x);
+                            s.preview_cut(Some((index, drag.start.x)), drag.modifiers.alt);
+                        }
                         GesturePhase::Started => {
                             s.clip_press(index, drag.start.x, drag.click_count as u32);
                             if drag.location != drag.start {
@@ -491,7 +535,7 @@ impl Daw {
         };
         let resize = self.clone();
         AnyView::new(
-            HorizontalWheel(layout, Rc::new(move |dx| wheel.scroll_wheel(dx)))
+            PointerWatch::wheel(layout, move |dx| wheel.scroll_wheel(dx))
                 .frame(f32::INFINITY, f32::INFINITY)
                 .border_rounded(edge, 2., theme::PANEL_RADIUS)
                 .drop_destination(move |files: DroppedFiles, _| {

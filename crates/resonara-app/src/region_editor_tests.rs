@@ -973,3 +973,29 @@ fn the_ruler_marks_whole_steps_and_the_scale_only_levels_with_room() {
     // A magnified waveform is cut off at the top, and so is its scale.
     assert_eq!(db(200., 2.)[0], -6);
 }
+
+#[test]
+fn the_waveform_follows_the_wheel_by_the_same_distance_as_the_timeline() {
+    use scarlet_ui::event::{ScrollSource, WheelPhase};
+    let s = fixture();
+    s.region_editor.set_view(300., 200., 800);
+    let wheel = |delta_x, delta_y| {
+        s.editor_event(&Event::Mouse(MouseEvent::Wheel {
+            delta_x,
+            delta_y,
+            x: 100.,
+            y: 100.,
+            phase: WheelPhase::Started,
+            source: ScrollSource::Trackpad,
+        }));
+        s.region_editor.start.get()
+    };
+    let width = s.region_editor.waveform_size().width;
+    let moved = 40. / f64::from(width) * 200.;
+    assert!((wheel(-40., 0.) - (300. + moved)).abs() < 1e-3);
+    assert!((wheel(40., 0.) - 300.).abs() < 1e-3);
+    // Without a sideways part, down goes on in time.
+    assert!((wheel(0., -40.) - (300. + moved)).abs() < 1e-3);
+    // The larger direction counts.
+    assert!((wheel(-1., 40.) - 300.).abs() < 1e-3);
+}

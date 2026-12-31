@@ -802,9 +802,13 @@ impl Daw {
                 } else if e.modifiers.get().alt {
                     self.editor_amplitude(2f32.powf(*delta_y as f32 / 240.));
                 } else {
-                    let delta = if *delta_x != 0. { *delta_x } else { *delta_y };
-                    // Native deltas are already normalized to the user's scroll direction.
-                    self.editor_scroll(delta as f64 / 480.);
+                    // The waveform follows the fingers, as the timeline does.
+                    let delta = if delta_x.abs() >= delta_y.abs() {
+                        *delta_x
+                    } else {
+                        *delta_y
+                    };
+                    self.editor_scroll(-delta as f64 / e.waveform_size().width as f64);
                 }
                 true
             }

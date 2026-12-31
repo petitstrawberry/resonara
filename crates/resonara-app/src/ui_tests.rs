@@ -1043,3 +1043,102 @@ fn an_insert_that_is_not_installed_is_told_when_playback_starts() {
     );
     s.stop_audio(true);
 }
+
+/// A screen with one region from 1 to 3 seconds on its first track, and the
+/// point of a time on that track.
+fn cut_fixture() -> (Daw, Screen, impl Fn(f64) -> Point) {
+    let mut p = project();
+    let rate = u64::from(p.sample_rate);
+    let clip = &mut p.tracks[0].clips[0];
+    clip.start = rate;
+    clip.source_offset = 0;
+    clip.frames = 2 * rate as usize;
+    clip.samples = Arc::new(vec![[0.1; 2]; clip.frames]);
+    clip.edit = Default::default();
+    p.tracks[0].clips.truncate(1);
+    let s = Daw::new(p);
+    s.snap.set(false);
+    s.view_start.set(0.);
+    s.view_span.set(4.);
+    s.refresh(true);
+    let ui = Screen::new(&s, WIDE);
+    let lane = ui.one("Regions of Track 0").bounds;
+    let at = move |seconds: f64| {
+        Point::new(
+            lane.origin.x + (seconds / 4.) as f32 * lane.size.width,
+            lane.origin.y + 40.,
+        )
+    };
+    (s, ui, at)
+}
+fn starts(s: &Daw) -> Vec<f64> {
+    let m = s.model.borrow();
+    let mut starts: Vec<_> = m.project.tracks[0]
+        .clips
+        .iter()
+        .map(|c| c.start as f64 / f64::from(m.project.sample_rate))
+        .collect();
+    starts.sort_by(f64::total_cmp);
+    starts
+}
+fn alt() -> KeyModifiers {
+    KeyModifiers {
+        alt: true,
+        ..KeyModifiers::default()
+    }
+}
+
+#[test]
+fn holding_alt_shows_the_cut_and_a_click_splits_there() {
+    let (s, mut ui, at) = cut_fixture();
+    let playhead = s.playhead.get();
+    ui.drag_to(at(2.));
+    assert_eq!(s.cut.get(), None);
+    ui.send(Event::ModifiersChanged(alt()));
+    ui.drag_to(at(1.5));
+    let (track, seconds) = s.cut.get().expect("the cut is shown");
+    assert!(track == 0 && (seconds - 1.5).abs() < 0.01);
+    ui.click_at(at(1.5));
+    let cut = starts(&s);
+    assert!(cut.len() == 2 && (cut[1] - 1.5).abs() < 0.01, "{cut:?}");
+    assert_eq!(undo_count(&s), 1);
+    assert_eq!(s.playhead.get(), playhead);
+    // Outside regions there is nothing to cut.
+    ui.drag_to(at(3.5));
+    assert_eq!(s.cut.get(), None);
+    ui.send(Event::ModifiersChanged(KeyModifiers::default()));
+    ui.drag_to(at(2.));
+    assert_eq!(s.cut.get(), None);
+    ui.click_at(at(2.));
+    assert_eq!(starts(&s).len(), 2);
+}
+
+#[test]
+fn the_split_tool_cuts_repeatedly_until_escape() {
+    let (s, mut ui, at) = cut_fixture();
+    ui.key(KeyCode::Char('2'));
+    for seconds in [1.5, 2.5] {
+        ui.click_at(at(seconds));
+    }
+    assert_eq!(starts(&s).len(), 3);
+    ui.key(KeyCode::Escape);
+    assert_eq!((s.tool.get(), s.cut.get()), (0, None));
+    ui.click_at(at(2.));
+    assert_eq!(starts(&s).len(), 3);
+}
+
+#[test]
+fn a_cut_keeps_playing_and_leaves_the_grid_when_it_misses_the_region() {
+    let (s, mut ui, at) = cut_fixture();
+    s.snap.set(true);
+    s.play();
+    let controls = s.model.borrow().audio.as_ref().unwrap().controls.clone();
+    let seek = controls.seek.load(Ordering::Relaxed);
+    ui.key(KeyCode::Char('2'));
+    // The nearest grid line is the start of the region.
+    ui.click_at(at(1.004));
+    let cut = starts(&s);
+    assert!(cut.len() == 2 && cut[1] > 1. && cut[1] < 1.02, "{cut:?}");
+    assert_eq!(controls.seek.load(Ordering::Relaxed), seek);
+    assert!(controls.playing.load(Ordering::Relaxed));
+}

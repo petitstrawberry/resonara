@@ -214,6 +214,8 @@ struct Daw {
     region_job: Rc<RefCell<Option<region_processing::RegionJob>>>,
     snap: State<bool>,
     tool: State<usize>,
+    /// Track and time where a click would split, while a click does that.
+    cut: State<Option<(usize, f64)>>,
     view_start: State<f64>,
     view_span: State<f64>,
     focus: State<bool>,
@@ -323,6 +325,7 @@ impl Daw {
             region_job: Rc::new(RefCell::new(None)),
             snap: state(19, true),
             tool: state(20, 0),
+            cut: state(49, None),
             view_start: state(21, 0.),
             view_span: state(22, span),
             focus: state(23, false),
@@ -1038,6 +1041,59 @@ impl Daw {
         }
         release(&self.master_peak);
     }
+    /// The region under a point of a track, and where a click there cuts it:
+    /// on the grid if that is inside the region.
+    fn cut_at(&self, index: usize, x: f32) -> Option<f64> {
+        let at =
+            self.view_start.get() + x as f64 / self.timeline_width() as f64 * self.view_span.get();
+        let inside = |seconds: f64| {
+            let m = self.model.borrow();
+            let frame = (seconds * m.project.sample_rate as f64).round() as u64;
+            m.project.tracks.get(index).is_some_and(|track| {
+                track
+                    .clips
+                    .iter()
+                    .any(|c| frame > c.start && frame < c.start + c.frames as u64)
+            })
+        };
+        [self.snap_position(at), at]
+            .into_iter()
+            .find(|seconds| inside(at) && inside(*seconds))
+    }
+    fn use_tool(&self, tool: usize) {
+        self.tool.set(tool);
+        self.preview_cut(None, false);
+    }
+    /// Show where a click cuts, with the pointer at a distance from the left edge
+    /// of a track.
+    fn preview_cut(&self, pointer: Option<(usize, f32)>, alt: bool) {
+        let splits = self.tool.get() == 1 || alt;
+        let cut = pointer
+            .filter(|_| splits && !self.busy())
+            .and_then(|(index, x)| Some((index, self.cut_at(index, x)?)));
+        if self.cut.get() != cut {
+            self.cut.set(cut);
+        }
+    }
+    /// A click that splits. The playhead and the transport stay as they are.
+    fn cut_press(&self, index: usize, x: f32) {
+        if self.busy() || index >= self.model.borrow().project.tracks.len() {
+            return;
+        }
+        self.finish_mix();
+        self.focus.set(true);
+        let Some(seconds) = self.cut_at(index, x) else {
+            self.choose(index, None);
+            return;
+        };
+        {
+            let mut m = self.model.borrow_mut();
+            m.selected = index;
+            m.selected_bus = None;
+        }
+        let rate = self.model.borrow().project.sample_rate as f64;
+        self.split_at((seconds * rate).round() as u64);
+    }
     fn split(&self) {
         if self.model.borrow().selected_bus.is_some() {
             return;
@@ -1049,6 +1105,9 @@ impl Daw {
                 return;
             }
         };
+        self.split_at(at);
+    }
+    fn split_at(&self, at: u64) {
         self.edit("Split region", |m| {
             m.project.split(m.selected, at)?;
             m.clip = m.project.tracks[m.selected]
@@ -1159,7 +1218,7 @@ impl Daw {
         let width = self.timeline_width();
         self.scroll_timeline(-dx as f64 / width as f64 * self.view_span.get());
     }
-    /// A press on the timeline of a track: select, seek, split or begin a drag.
+    /// A press on the timeline of a track: select, seek or begin a drag.
     fn clip_press(&self, index: usize, x: f32, clicks: u32) -> bool {
         if self.busy() {
             return true;
@@ -1223,16 +1282,11 @@ impl Daw {
         }
         drop(m);
         // Selecting/dragging a region preserves transport. A click in
-        // empty space (or the scissors tool) explicitly seeks instead.
-        if !was_playing || hit.is_none() || self.tool.get() == 1 {
+        // empty space explicitly seeks instead.
+        if !was_playing || hit.is_none() {
             self.seek(self.snap_position(at));
         }
-        if self.tool.get() == 1 && hit.is_some() {
-            self.model.borrow_mut().drag = None;
-            self.split();
-        } else {
-            self.refresh(true);
-        }
+        self.refresh(true);
         true
     }
     /// The pointer moved during a press on the timeline.
@@ -1812,8 +1866,12 @@ impl Daw {
             KeyCode::Home => self.seek(0.),
             KeyCode::Escape => {
                 self.routing_menu.set(None);
+                let dragging = self.model.borrow().drag.is_some();
                 if !self.cancel_ruler_drag() {
                     self.cancel_drag();
+                }
+                if !dragging {
+                    self.use_tool(0);
                 }
             }
             KeyCode::Delete | KeyCode::Backspace => self.delete(false),
@@ -1833,8 +1891,8 @@ impl Daw {
             KeyCode::Char('x' | 'X') => self.toggle_panel(lower_panel::PanelTab::Mixer),
             KeyCode::Char('e' | 'E') => self.toggle_panel(lower_panel::PanelTab::Editor),
             KeyCode::Char('i' | 'I') => self.inspector.set(!self.inspector.get()),
-            KeyCode::Char('1') => self.tool.set(0),
-            KeyCode::Char('2') => self.tool.set(1),
+            KeyCode::Char('1') => self.use_tool(0),
+            KeyCode::Char('2') => self.use_tool(1),
             KeyCode::Char('+' | '=') => self.zoom(0.5),
             KeyCode::Char('-') => self.zoom(2.),
             KeyCode::Char('f' | 'F') => self.fit(),

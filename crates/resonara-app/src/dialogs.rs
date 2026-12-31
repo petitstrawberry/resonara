@@ -198,6 +198,7 @@ impl Daw {
             ("Home", "Return to the start"),
             ("← →", "Move the playhead by 100 ms"),
             ("1 · 2", "Pointer · split tool"),
+            ("⌥ Click", "Split a region at the pointer"),
             ("S", "Split at the playhead"),
             ("C", "Metronome"),
             ("+ −", "Zoom"),

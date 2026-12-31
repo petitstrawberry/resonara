@@ -2,7 +2,7 @@
 use scarlet_ui::{
     Element, ElementId,
     element::{LayoutConstraints, UpdateResult},
-    event::{Event, MouseEvent, Phase},
+    event::{Event, KeyModifiers, MouseEvent, Phase},
     pipeline::MountContext,
     prelude::*,
     views::containers::ViewTuple,
@@ -26,47 +26,99 @@ impl ViewTuple for Children {
     }
 }
 
-/// Takes sideways wheel motion before a vertical scroll view inside does.
+/// Called with the place of the pointer, `None` once it has left, and the
+/// modifier keys that are down.
+type Hover = Rc<dyn Fn(Option<Point>, KeyModifiers)>;
+
+/// Sees pointer events on their way to the views inside.
 #[derive(Clone)]
-pub struct HorizontalWheel(pub AnyView, pub Rc<dyn Fn(f32)>);
-impl View for HorizontalWheel {
+pub struct PointerWatch {
+    inner: AnyView,
+    wheel: Option<Rc<dyn Fn(f32)>>,
+    hover: Option<Hover>,
+}
+impl PointerWatch {
+    /// Take sideways wheel motion before a vertical scroll view inside does.
+    pub fn wheel(inner: AnyView, wheel: impl Fn(f32) + 'static) -> Self {
+        Self {
+            inner,
+            wheel: Some(Rc::new(wheel)),
+            hover: None,
+        }
+    }
+    /// An invisible layer that follows the pointer, for the top of a stack: only
+    /// what is directly under the pointer hears about modifier keys.
+    pub fn hover(size: Size, hover: impl Fn(Option<Point>, KeyModifiers) + 'static) -> Self {
+        Self {
+            inner: AnyView::new(
+                Rectangle::new()
+                    .fill(Color::CLEAR)
+                    .frame(size.width, size.height),
+            ),
+            wheel: None,
+            hover: Some(Rc::new(hover)),
+        }
+    }
+}
+impl View for PointerWatch {
     fn create_element(&self) -> Box<dyn Element> {
-        Box::new(HorizontalWheelElement {
-            inner: self.0.create_element(),
-            scroll: self.1.clone(),
+        Box::new(PointerWatchElement {
+            inner: self.inner.create_element(),
+            wheel: self.wheel.clone(),
+            hover: self.hover.clone(),
+            modifiers: KeyModifiers::default(),
         })
     }
     fn listenables(&self) -> Vec<&dyn Listenable> {
-        self.0.listenables()
+        self.inner.listenables()
     }
     fn as_any(&self) -> &dyn Any {
         self
     }
 }
-struct HorizontalWheelElement {
+struct PointerWatchElement {
     inner: Box<dyn Element>,
-    scroll: Rc<dyn Fn(f32)>,
+    wheel: Option<Rc<dyn Fn(f32)>>,
+    hover: Option<Hover>,
+    modifiers: KeyModifiers,
 }
-impl HorizontalWheelElement {
-    /// Follow the wheel if it goes more sideways than up or down.
-    fn wheel(&self, event: &Event) -> bool {
-        match event {
-            Event::Mouse(MouseEvent::Wheel {
-                delta_x, delta_y, ..
-            }) if delta_x.abs() > delta_y.abs() => {
-                (self.scroll)(*delta_x);
-                true
-            }
-            _ => false,
+impl PointerWatchElement {
+    /// Whether the event ends here.
+    fn watch(&mut self, event: &Event) -> bool {
+        if let Event::ModifiersChanged(modifiers) = event {
+            self.modifiers = *modifiers;
         }
+        match (event, &self.wheel, &self.hover) {
+            // Only if it goes more sideways than up or down.
+            (
+                Event::Mouse(MouseEvent::Wheel {
+                    delta_x, delta_y, ..
+                }),
+                Some(wheel),
+                _,
+            ) if delta_x.abs() > delta_y.abs() => {
+                wheel(*delta_x);
+                return true;
+            }
+            (
+                Event::Mouse(MouseEvent::Moved { x, y } | MouseEvent::Entered { x, y }),
+                _,
+                Some(hover),
+            ) => hover(Some(Point::new(*x, *y)), self.modifiers),
+            (Event::Mouse(MouseEvent::Exited { .. }), _, Some(hover)) => {
+                hover(None, self.modifiers)
+            }
+            _ => {}
+        }
+        false
     }
 }
-impl Element for HorizontalWheelElement {
+impl Element for PointerWatchElement {
     fn id(&self) -> ElementId {
         self.inner.id()
     }
     fn type_name(&self) -> &str {
-        "HorizontalWheel"
+        "PointerWatch"
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -74,18 +126,27 @@ impl Element for HorizontalWheelElement {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
+    // Without children, a hover layer itself is what is under the pointer. There
+    // is nothing to paint in it.
     fn children(&self) -> &[Box<dyn Element>] {
+        if self.hover.is_some() {
+            return &[];
+        }
         self.inner.children()
     }
     fn children_mut(&mut self) -> &mut [Box<dyn Element>] {
+        if self.hover.is_some() {
+            return &mut [];
+        }
         self.inner.children_mut()
     }
     fn update(&mut self, view: &dyn View) -> UpdateResult {
-        let Some(view) = view.as_any().downcast_ref::<HorizontalWheel>() else {
+        let Some(view) = view.as_any().downcast_ref::<PointerWatch>() else {
             return UpdateResult::Replaced;
         };
-        self.scroll = view.1.clone();
-        self.inner.update(&view.0)
+        self.wheel = view.wheel.clone();
+        self.hover = view.hover.clone();
+        self.inner.update(&view.inner)
     }
     fn rebuild(&mut self) -> UpdateResult {
         self.inner.rebuild()
@@ -132,7 +193,7 @@ impl Element for HorizontalWheelElement {
     fn handle_event(&mut self, event: &Event, phase: Phase) -> bool {
         // The first tick arrives while capturing. The dispatcher then sends the
         // rest of the gesture here as the target.
-        if matches!(phase, Phase::Capture | Phase::Target) && self.wheel(event) {
+        if matches!(phase, Phase::Capture | Phase::Target) && self.watch(event) {
             return true;
         }
         phase != Phase::Capture && self.inner.handle_event(event, phase)
