@@ -1079,18 +1079,16 @@ impl Daw {
         });
     }
     pub(super) fn region_editor_view(&self) -> AnyView {
-        let geometry = self.clone();
-        AnyView::new(
-            EditorWorkspace(self.clone())
-                .frame(f32::INFINITY, f32::INFINITY)
-                .on_geometry_change(|g| g.size(), move |size| geometry.editor_resized(size)),
-        )
+        let app = self.clone();
+        AnyView::new(GeometryReader::new(move |size| {
+            app.editor_resized(size);
+            EditorWorkspace(app.clone()).frame(f32::INFINITY, f32::INFINITY)
+        }))
     }
 
     fn region_editor_content(&self) -> AnyView {
         let e = &self.region_editor;
         let Some((_, index, clip, rate, name)) = self.editor_selected() else {
-            let geometry = self.clone();
             return AnyView::new(
                 vstack! {
                     theme::label("Select an audio region").font_size(16.),
@@ -1099,8 +1097,7 @@ impl Daw {
                     self.editor_button("Paste at playhead", Some(Icon::Clipboard), "Paste the copied region on the selected track · Cmd/Ctrl+V", e.clipboard.borrow().is_some() && self.model.borrow().selected_bus.is_none(), |s| s.editor_paste()).frame(150., CONTROL_HEIGHT)
                 }
                 .spacing(10.)
-                .frame(f32::INFINITY, f32::INFINITY)
-                .on_geometry_change(|g| g.size(), move |size| geometry.editor_resized(size)),
+                .frame(f32::INFINITY, f32::INFINITY),
             );
         };
         let selection = e.selection.get();
@@ -1338,7 +1335,7 @@ impl Daw {
     }
     fn editor_resized(&self, size: Size) {
         let old = self.region_editor.size.get();
-        if (old.width - size.width).abs() > 1. || (old.height - size.height).abs() > 1. {
+        if old != size {
             self.region_editor.size.set(size);
             if let Some((track, _, clip, _, _)) = self.editor_selected() {
                 self.refresh_editor_waveform(&clip, track);

@@ -26,40 +26,27 @@ impl View for MixerWindow {
             self.clone(),
             |view| {
                 let app = view.0.clone();
-                let size = app.mixer_size.clone();
+                let strips = app.clone();
                 let content = AnyView::new(
                     vstack! {
                         row! { app.mixer_facts(), Spacer::new() }
                             .padding_insets(EdgeInsets::new(12., 0., 8., 0.))
                             .frame_height(PANE_BAR),
-                        app.mixer_strips(size.get().height - PANE_BAR)
+                        GeometryReader::new(move |size| strips.mixer_strips(size.height))
                     }
                     .spacing(0.)
                     .alignment(Alignment::TopLeading),
                 );
                 Box::new(
                     app.with_shortcuts(content)
-                        .frame(f32::INFINITY, f32::INFINITY)
-                        .on_geometry_change(
-                            |geometry| geometry.size(),
-                            move |now| {
-                                if size.get() != now {
-                                    size.set(now);
-                                }
-                            },
-                        ),
+                        .frame(f32::INFINITY, f32::INFINITY),
                 )
             },
         ))
     }
     fn listenables(&self) -> Vec<&dyn Listenable> {
         let app = &self.0;
-        vec![
-            &app.revision,
-            &app.mixer_size,
-            &app.dialog,
-            &app.routing_menu,
-        ]
+        vec![&app.revision, &app.dialog, &app.routing_menu]
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -423,7 +410,6 @@ impl Daw {
     /// All channels in `room`.
     pub(super) fn mixer_strips(&self, room: f32) -> AnyView {
         let slots = self.strip_slots();
-        let room = room - 2.;
         let height = Self::strip_height(slots, room);
         let (tracks, buses) = {
             let m = self.model.borrow();
@@ -505,7 +491,7 @@ impl Daw {
         AnyView::new(
             vstack! {
                 self.lower_panel_header(),
-                app.mixer_strips(self.pane_height() - PANE_BAR)
+                GeometryReader::new(move |size| app.mixer_strips(size.height))
             }
             .spacing(0.)
             .alignment(Alignment::TopLeading),

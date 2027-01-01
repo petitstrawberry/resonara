@@ -203,7 +203,6 @@ struct Daw {
     /// same channel can be in several places.
     place: mixer::Place,
     menu_place: Arc<std::sync::Mutex<mixer::Place>>,
-    mixer_size: State<Size>,
     routing_value: State<String>,
     plugin_fields: Rc<RefCell<Vec<(u32, State<String>)>>>,
     plugin_knobs: Rc<RefCell<Vec<(u32, widgets::knob::ParameterRange)>>>,
@@ -357,7 +356,6 @@ impl Daw {
             routing_menu: state(37, None),
             place: mixer::Place::Inspector,
             menu_place: Arc::new(std::sync::Mutex::new(mixer::Place::Inspector)),
-            mixer_size: state(53, mixer::WINDOW),
             routing_value: state(38, String::new()),
             plugin_fields: Rc::new(RefCell::new(vec![])),
             plugin_knobs: Rc::new(RefCell::new(vec![])),

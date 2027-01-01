@@ -190,6 +190,7 @@ impl Daw {
             }
             .clamp(DETAILS_MIN.min(last), last);
             let split = self.inspector_split.clone();
+            let strips = self.clone();
             AnyView::new(
                 vstack! {
                     title,
@@ -211,7 +212,9 @@ impl Daw {
                                 },
                             ),
                         ),
-                        self.inspector_strips(target, available - details),
+                        AnyView::new(GeometryReader::new(move |size| {
+                            strips.inspector_strips(target, size.height)
+                        })),
                     )
                     .axis(SplitAxis::Vertical)
                     .fraction(details / available)
